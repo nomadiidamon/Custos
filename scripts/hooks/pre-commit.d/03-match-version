@@ -2,21 +2,34 @@
 
 set -e
 ROOT="$(git rev-parse --show-toplevel)"
-PACKAGE_FILE="$ROOT/python/src/Auctor/__init__.py"
+PROJECT_FILE="$ROOT/project.ini"
+PACKAGE_FILE="$ROOT/python/src/Custos/__init__.py"
 DOXYFILE="$ROOT/Doxyfile"
-PACKAGE_VERSION=$(sed -n 's/^__version__ = "\([^"]*\)"/\1/p' "$PACKAGE_FILE")
+PROJECT_VERSION=$(awk '
+	/^[[:space:]]*\[/ {
+		in_project = ($0 ~ /^[[:space:]]*\[project\][[:space:]]*$/)
+		next
+	}
+	in_project && /^[[:space:]]*version[[:space:]]*=/ {
+		sub(/^[^=]*=[[:space:]]*/, "")
+		sub(/[[:space:]]*$/, "")
+		print
+		exit
+	}
+' "$PROJECT_FILE")
+PACKAGE_VERSION=$(sed -n 's/^[[:space:]]*__version__[[:space:]]*=[[:space:]]*"\([^"]*\)"[[:space:]]*$/\1/p' "$PACKAGE_FILE")
 DOC_VERSION=$(sed -n 's/^PROJECT_NUMBER[[:space:]]*=[[:space:]]*//p' "$DOXYFILE" | tr -d '"[:space:]')
 
-echo "Checking package version ($PACKAGE_VERSION) against Doxygen version ($DOC_VERSION)..."
+echo "Checking project ($PROJECT_VERSION), package ($PACKAGE_VERSION), and Doxygen ($DOC_VERSION) versions..."
 
-if [ -z "$PACKAGE_VERSION" ] || [ -z "$DOC_VERSION" ]; then
-	echo "ERROR: Could not read both versions from the package and Doxyfile."
+if [ -z "$PROJECT_VERSION" ] || [ -z "$PACKAGE_VERSION" ] || [ -z "$DOC_VERSION" ]; then
+	echo "ERROR: Could not read all versions from project.ini, Custos/__init__.py, and Doxyfile."
 	exit 1
 fi
 
-if [ "$PACKAGE_VERSION" != "$DOC_VERSION" ]; then
-	echo "ERROR: Version mismatch: package=$PACKAGE_VERSION, Doxyfile=$DOC_VERSION"
+if [ "$PROJECT_VERSION" != "$PACKAGE_VERSION" ] || [ "$PROJECT_VERSION" != "$DOC_VERSION" ]; then
+	echo "ERROR: Version mismatch: project=$PROJECT_VERSION, package=$PACKAGE_VERSION, Doxyfile=$DOC_VERSION"
 	exit 1
 fi
 
-echo "Package and Doxygen versions match."
+echo "Project, package, and Doxygen versions match."
