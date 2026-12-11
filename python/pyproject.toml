@@ -7,7 +7,9 @@ name = "custos-security"
 # Shared metadata comes from ../project.ini via setup.py.
 dynamic = ["version", "description", "requires-python", "license", "urls", "authors"]
 dependencies = [
+    "auctor-utils>=0.4.5",
     "hestia-system>=0.6.0",
+    "mercurius-events>=0.5.1",
 ]
 
 [project.optional-dependencies]

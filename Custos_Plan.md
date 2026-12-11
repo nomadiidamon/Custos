@@ -313,6 +313,7 @@ Modeled directly on the Hestia repo structure:
 |   |   +-- cli.py                # `custos` console-script command layer (THIN)
 |   |   +-- types.py              # shared enums: VMState, BackendKind, GuestOS, etc.
 |   |   +-- config.py             # VM config schema (load/validate/serialize)
+|   |   +-- events.py             # Custos event vocabulary on Mercurius
 |   |   +-- manager.py            # VMManager: orchestration, no backend-specific code
 |   |   +-- backends/
 |   |   |   +-- base.py           # Backend protocol/ABC — the one contract everything targets
@@ -405,6 +406,10 @@ over time:
   now.
 - **VMManager** — orchestrates one or more VMs through a `Backend`; owns no
   engine-specific knowledge itself; this is what CLI, API, and GUI bridge all call.
+  Lifecycle events use `VMState` and carry the VM ID, operation, previous state,
+  and optional details. Auctor logging uses `Custos.VM.<VMName/InstanceID>`
+  categories. The manager currently delegates to an injected backend; persistence,
+  transition enforcement, and real QEMU lifecycle operations remain future work.
 - **Registry/store** — where VM definitions and state persist between CLI
   invocations (a local file/dir store is enough for this milestone; no database
   dependency).
@@ -418,15 +423,16 @@ over time:
 - Expected early dependencies (Python):
   - **Hestia** (https://nomadiidamon.github.io/Hestia/index.html) — host
     hardware/platform detection, used specifically to enforce the macOS-guest
-    host-hardware restriction in Section 2a. This is the one deliberate exception
+    host-hardware restriction in Section 2a. This is a deliberate exception
     to "as few dependencies as possible": it replaces hand-rolled Apple-hardware
     detection with an existing, purpose-built, open tool, and the two projects
     already share an author/ecosystem and structural conventions.
-  - Otherwise, none required for CLI + QEMU backend core (shell out to the
-    `qemu-system-*` binaries already installed on the host; parse their output;
-    manage files with stdlib `pathlib`/`subprocess`/`json`).
-  - `argparse` (stdlib) for the CLI, not a third-party CLI framework, to keep the
-    rest of the dependency count at zero for the core milestone.
+  - **Mercurius** (`mercurius-events`) — queue-based cross-module event delivery;
+    Custos defines its own VM lifecycle event language in `events.py`.
+  - **Auctor** (`auctor-utils`) — Livy logging and categories, and Carmen/Scriptor
+    file I/O and configuration parsing/serialization. VM configurations currently
+    support JSON files.
+  - `argparse` (stdlib) for the CLI, not a third-party CLI framework.
   - When the `api/` layer is actually built out (post-milestone), a minimal ASGI
     framework (e.g. FastAPI + uvicorn) is reasonable, but that decision can wait
     until the CLI/core is solid, per your own prioritization.
