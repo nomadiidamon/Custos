@@ -13,7 +13,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest==8.4.2"]
+
+[project.scripts]
+custos = "Custos.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

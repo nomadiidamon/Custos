@@ -66,14 +66,37 @@ Windows Command Prompt: .venv\Scripts\activate.bat
 macOS/Linux: source .venv/bin/activate
 ```
 
-With the environment active and the working directory still set to `python/`, install the package and its development dependency, then run the test suite:
+With the environment active and the working directory still set to `python/`,
+check that pip is at least 21.3:
+
+```bash
+python -m pip --version
+```
+
+Python 3.10.0 can create environments with pip 21.2.3, which can fail during
+editable installation. Upgrade pip in that case, or whenever its version is
+older than 21.3. Newer Python installations may already have a suitable pip:
+
+```bash
+python -m pip install --upgrade "pip>=21.3"
+```
+
+Then install the package and run the test suite:
 
 ```bash
 python -m pip install -e ".[dev]"
 python -m pytest
 ```
 
-The `dev` extra currently installs pytest. These commands use the package's configured test discovery and do not install linters or formatters.
+If `python -m pip` reports that pip is missing, run
+`python -m ensurepip --upgrade` in the virtual environment first, then retry
+the version check and upgrade if needed. Use `python -m pip`, rather than a
+standalone `pip` command, to ensure the selected interpreter and installer
+match. The project's build metadata cannot enforce the version of the pip
+already invoking it.
+
+The `dev` extra installs pytest 8.4.2. These commands use the package's
+configured test discovery and do not install linters or formatters.
 
 ## Naming Conventions
 

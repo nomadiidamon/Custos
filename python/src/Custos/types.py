@@ -23,6 +23,15 @@ class GuestOS(str, Enum):
     MACOS = "macos"
 
 
+class VMUseCase(str, Enum):
+    """Caller intent; does not by itself provide isolation."""
+
+    GENERAL = "general"
+    CI_CD = "ci_cd"
+    SANDBOX = "sandbox"
+    AI_AGENT = "ai_agent"
+
+
 class DiskMode(str, Enum):
     PERSISTENT = "persistent"
     EPHEMERAL_OVERLAY = "ephemeral_overlay"

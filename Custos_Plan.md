@@ -408,11 +408,38 @@ over time:
   engine-specific knowledge itself; this is what CLI, API, and GUI bridge all call.
   Lifecycle events use `VMState` and carry the VM ID, operation, previous state,
   and optional details. Auctor logging uses `Custos.VM.<VMName/InstanceID>`
-  categories. The manager currently delegates to an injected backend; persistence,
-  transition enforcement, and real QEMU lifecycle operations remain future work.
+  categories. The manager delegates to an injected backend. The Windows QEMU
+  backend now persists definitions and enforces basic lifecycle transitions.
 - **Registry/store** — where VM definitions and state persist between CLI
   invocations (a local file/dir store is enough for this milestone; no database
   dependency).
+
+### Guest initialization assessment
+
+A list of tools can be supplied in a versioned manifest or constructed through
+an API, but QEMU starting an existing disk does not install anything inside the
+guest. The manifest needs guest-specific package identifiers, versions and
+installation sources, plus explicit network and privilege requirements. It
+should be treated as trusted input, not as a sandbox policy.
+
+For Linux, a cloud-init-enabled image can consume generated first-boot user-data
+via a seed disk; the guest must already contain cloud-init and an appropriate
+package manager. For Windows, an image-preparation workflow using unattended
+setup or a preinstalled guest agent/management service is needed; a Linux
+cloud-init manifest is not portable to Windows. Prebuilt images are an
+alternative when deterministic, offline startup matters.
+
+Before implementing either path, define how the guest image is prepared, how
+credentials and networking are supplied, how installation failures and
+completion are reported, how repeat boots remain idempotent, and whether a tool
+list can run on an already-initialized image. Avoid embedding secrets in a
+reusable seed image or implicitly running arbitrary host-supplied commands.
+None of these provisioning mechanisms is implemented yet.
+
+The Windows-host CLI now has a local image library for user-obtained Microsoft
+evaluation media and can convert existing installed disks for individual VMs.
+It does not redistribute Windows, install a guest from an ISO, configure a TPM,
+or verify that a Windows guest has reached a usable state.
 
 ## 7. Dependency philosophy
 
@@ -573,8 +600,14 @@ schema now, but only exercised as far as `QEMUBackend`/full-OS use requires.
 - Where VM disk images and definitions live on disk by default per OS (XDG dirs on
   Linux, `~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on Windows), and
   whether that path is configurable from day one.
-- Minimum supported Python version and C++ standard (goes in `project.ini` per the
-  Hestia pattern).
+- C++ standard (goes in `project.ini` per the Hestia pattern).
+- **Planned Python minimum increase:** raise the current `>=3.10` requirement to
+  a verified Python release that works with newer pytest. Python 3.10.0 fails
+  with pytest 9.2.0, so the development extra currently pins pytest 8.4.2.
+  Determine the minimum compatible Python release, test the supported versions,
+  update `project.ini`, CI, and setup documentation, then remove or relax the
+  pytest pin so shared development environments can use newer pytest versions.
+  The pin applies to the development extra, not normal runtime installs.
 - License choice for the new repo.
 - Whether guest OS images for the CI use case are built by this tool (e.g. driving
   an unattended installer) or supplied pre-built by the user for the first

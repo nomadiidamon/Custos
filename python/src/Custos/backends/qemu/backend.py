@@ -28,15 +28,20 @@ def build_start_command(
         raise UnsupportedConfigurationError("shared paths are not supported")
     if config.lifetime_hint != LifetimeHint.DURABLE:
         raise UnsupportedConfigurationError("single-use VM lifecycle is not supported")
-    if config.guest_surface != GuestSurface.HEADLESS:
+    if config.guest_surface != GuestSurface.HEADLESS and config.guest_os != GuestOS.WINDOWS:
         raise UnsupportedConfigurationError("guest displays are not supported")
+    if config.firmware_code is not None and config.guest_os != GuestOS.WINDOWS:
+        raise UnsupportedConfigurationError("custom firmware is only supported for Windows guests")
     if accelerator is not None and not isinstance(accelerator, Accelerator):
         raise ValueError("accelerator must be an Accelerator")
 
     selected_accelerator = accelerator if accelerator is not None else host_accelerator(host_platform)
+    binary = native_system_binary(machine)
+    if config.guest_os == GuestOS.WINDOWS and binary != "qemu-system-x86_64":
+        raise UnsupportedConfigurationError("Windows guest boot is currently supported on x86-64 hosts only")
     disk_path = str(config.disk_path.resolve()).replace(",", ",,")
-    return [
-        native_system_binary(machine),
+    command = [
+        binary,
         "-accel",
         selected_accelerator.value,
         "-smp",
@@ -44,9 +49,17 @@ def build_start_command(
         "-m",
         str(config.memory_mib),
         "-drive",
-        f"file={disk_path},format={config.disk_format.value},if=virtio",
+        f"file={disk_path},format={config.disk_format.value},if={'ide' if config.guest_os == GuestOS.WINDOWS else 'virtio'}",
         "-nic",
         "none" if config.network_mode == NetworkMode.NONE else "user",
-        "-display",
-        "none",
     ]
+    if config.cpu_model is not None:
+        command += ["-cpu", config.cpu_model]
+    if config.guest_surface == GuestSurface.HEADLESS:
+        command += ["-display", "none"]
+    if config.firmware_code is not None and config.firmware_vars is not None:
+        code = str(config.firmware_code.resolve()).replace(",", ",,")
+        variables = str(config.firmware_vars.resolve()).replace(",", ",,")
+        command += ["-machine", "q35", "-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={code}",
+                    "-drive", f"if=pflash,unit=1,format=raw,file={variables}"]
+    return command

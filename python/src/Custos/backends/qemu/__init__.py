@@ -1,1 +1,1 @@
-"""QEMU launch preparation."""
+"""QEMU launch preparation and Windows lifecycle backend."""

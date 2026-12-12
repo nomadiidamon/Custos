@@ -6,7 +6,7 @@ from pathlib import Path
 from Auctor.Carmen import Cicero, Ovid
 from Auctor.Scriptor.JSON import parse_json, serialize_json
 
-from .types import DiskFormat, DiskMode, GuestOS, GuestSurface, LifetimeHint, NetworkMode
+from .types import DiskFormat, DiskMode, GuestOS, GuestSurface, LifetimeHint, NetworkMode, VMUseCase
 
 
 @dataclass(frozen=True)
@@ -40,6 +40,10 @@ class VMConfig:
     shared_paths: tuple[SharedPath, ...] = field(default_factory=tuple)
     lifetime_hint: LifetimeHint = LifetimeHint.DURABLE
     guest_surface: GuestSurface = GuestSurface.HEADLESS
+    use_case: VMUseCase = VMUseCase.GENERAL
+    firmware_code: Path | None = None
+    firmware_vars: Path | None = None
+    cpu_model: str | None = None
 
     def __post_init__(self) -> None:
         for name, enum_type in (
@@ -49,6 +53,7 @@ class VMConfig:
             ("network_mode", NetworkMode),
             ("lifetime_hint", LifetimeHint),
             ("guest_surface", GuestSurface),
+            ("use_case", VMUseCase),
         ):
             if not isinstance(getattr(self, name), enum_type):
                 raise ValueError(f"{name} must be a {enum_type.__name__}")
@@ -56,8 +61,25 @@ class VMConfig:
             value = getattr(self, name)
             if type(value) is not int or value <= 0:
                 raise ValueError(f"{name} must be a positive integer")
+        if self.cpu_model is not None and (
+            not isinstance(self.cpu_model, str) or not self.cpu_model.strip()
+        ):
+            raise ValueError("cpu_model must be a non-empty string")
         if not isinstance(self.disk_path, Path) or str(self.disk_path) == ".":
             raise ValueError("disk_path must be a non-empty Path")
+        if (self.firmware_code is None) != (self.firmware_vars is None):
+            raise ValueError("firmware_code and firmware_vars must be supplied together")
+        for name in ("firmware_code", "firmware_vars"):
+            value = getattr(self, name)
+            if value is not None and (not isinstance(value, Path) or str(value) == "."):
+                raise ValueError(f"{name} must be a non-empty Path")
+        if self.firmware_code is not None and self.firmware_vars is not None:
+            if self.firmware_code.resolve() == self.firmware_vars.resolve():
+                raise ValueError("firmware_code and firmware_vars must be separate files")
+            if self.disk_path.resolve() == self.firmware_vars.resolve():
+                raise ValueError("firmware_vars must be separate from the VM disk")
+            if self.disk_path.resolve() == self.firmware_code.resolve():
+                raise ValueError("firmware_code must be separate from the VM disk")
         if not isinstance(self.shared_paths, tuple) or not all(
             isinstance(path, SharedPath) for path in self.shared_paths
         ):
@@ -81,11 +103,15 @@ class VMConfig:
             ("network_mode", NetworkMode),
             ("lifetime_hint", LifetimeHint),
             ("guest_surface", GuestSurface),
+            ("use_case", VMUseCase),
         ):
             if name in data:
                 data[name] = enum_type(data[name])
         if "disk_path" in data:
             data["disk_path"] = _file_path(data["disk_path"], "disk_path")
+        for name in ("firmware_code", "firmware_vars"):
+            if name in data and data[name] is not None:
+                data[name] = _file_path(data[name], name)
         if "shared_paths" in data:
             if not isinstance(data["shared_paths"], list):
                 raise ValueError("shared_paths must be an array")
@@ -117,6 +143,10 @@ class VMConfig:
             ],
             "lifetime_hint": self.lifetime_hint.value,
             "guest_surface": self.guest_surface.value,
+            "use_case": self.use_case.value,
+            "firmware_code": str(self.firmware_code) if self.firmware_code is not None else None,
+            "firmware_vars": str(self.firmware_vars) if self.firmware_vars is not None else None,
+            "cpu_model": self.cpu_model,
         }
         writer = Ovid(encoding="utf-8", atomic=True)
         if not writer.write_text(path, serialize_json(data, indent=2, strict=True) + "\n"):

@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from Custos.config import SharedPath, VMConfig
-from Custos.types import DiskFormat, GuestOS, NetworkMode
+from Custos.types import DiskFormat, GuestOS, NetworkMode, VMUseCase
 
 
 def test_config_file_round_trip(tmp_path):
@@ -11,15 +11,28 @@ def test_config_file_round_trip(tmp_path):
         GuestOS.LINUX, 2, 1024, Path("guest.qcow2"), DiskFormat.QCOW2,
         network_mode=NetworkMode.NAT,
         shared_paths=(SharedPath(Path("source"), "/guest", False),),
+        use_case=VMUseCase.AI_AGENT,
+        firmware_code=Path("code.fd"), firmware_vars=Path("vars.fd"),
+        cpu_model="max",
     )
     path = tmp_path / "vm.json"
     config.to_file(path)
     assert VMConfig.from_file(path) == config
 
 
+def test_existing_config_defaults_to_general_use_case(tmp_path):
+    path = tmp_path / "vm.json"
+    path.write_text(
+        '{"guest_os":"linux","cpus":1,"memory_mib":512,"disk_path":"disk","disk_format":"raw"}',
+        encoding="utf-8",
+    )
+    assert VMConfig.from_file(path).use_case is VMUseCase.GENERAL
+
+
 @pytest.mark.parametrize("text", [
     "[]",
     '{"guest_os": "invalid"}',
+    '{"use_case": "invalid"}',
     '{"shared_paths": {}}',
     '{"shared_paths": [42]}',
     '{"disk_path": ""}',

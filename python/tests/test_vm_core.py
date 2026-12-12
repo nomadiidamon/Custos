@@ -7,7 +7,7 @@ from Custos.backends.base import Backend
 from Custos.backends.qemu.accel import Accelerator, host_accelerator
 from Custos.backends.qemu.backend import UnsupportedConfigurationError, build_start_command
 from Custos.config import SharedPath, VMConfig
-from Custos.types import DiskFormat, DiskMode, GuestOS, GuestSurface, LifetimeHint, NetworkMode
+from Custos.types import DiskFormat, DiskMode, GuestOS, GuestSurface, LifetimeHint, NetworkMode, VMUseCase
 
 
 @pytest.fixture
@@ -27,8 +27,10 @@ def config(tmp_path):
         ("cpus", 0),
         ("cpus", True),
         ("memory_mib", -1),
+        ("cpu_model", ""),
         ("disk_path", Path()),
         ("guest_os", "linux"),
+        ("use_case", "sandbox"),
         ("shared_paths", []),
     ],
 )
@@ -81,6 +83,30 @@ def test_nat_and_software_acceleration_are_explicit(config):
     assert command[command.index("-accel") + 1] == "tcg"
     assert command[command.index("-nic") + 1] == "user"
     assert ",format=raw," in command[command.index("-drive") + 1]
+
+
+def test_use_case_does_not_change_qemu_launch(config):
+    assert build_start_command(replace(config, use_case=VMUseCase.SANDBOX), machine="x86_64") == (
+        build_start_command(config, machine="x86_64")
+    )
+
+
+def test_windows_boot_uses_ide_display_and_explicit_firmware(config, tmp_path):
+    windows = replace(
+        config, guest_os=GuestOS.WINDOWS, guest_surface=GuestSurface.DISPLAY,
+        firmware_code=tmp_path / "code.fd", firmware_vars=tmp_path / "vars.fd", cpu_model="max",
+    )
+    command = build_start_command(windows, machine="x86_64", host_platform="win32")
+    assert ",if=ide" in command[command.index("-drive") + 1]
+    assert "-display" not in command
+    assert command[command.index("-machine") + 1] == "q35"
+    assert command[command.index("-cpu") + 1] == "max"
+    assert any("unit=0" in arg and "readonly=on" in arg for arg in command)
+    assert any("unit=1" in arg and str(windows.firmware_vars) in arg for arg in command)
+    with pytest.raises(ValueError, match="supplied together"):
+        replace(windows, firmware_vars=None)
+    with pytest.raises(UnsupportedConfigurationError, match="x86-64"):
+        build_start_command(windows, machine="arm64")
 
 
 @pytest.mark.parametrize(
