@@ -49,18 +49,20 @@ two mutually exclusive creation paths:
 * With `CONFIG`, read a JSON file and use its existing disk **directly**.
   The file must contain the required configuration fields below. Image
   options cannot be combined with a configuration file.
-* Without `CONFIG`, prepare a Windows VM by converting an existing installed
-  disk into a private QCOW2 disk under the state directory. Choose the source
-  with `--image` or use the selected image-library entry. The source is not
-  modified. An installation ISO is not an installed disk.
+* Without `CONFIG`, prepare a Windows VM from an installed disk or an installation
+  ISO. An installed disk is converted to a private QCOW2 disk. An ISO is
+  attached read-only and a new private QCOW2 disk is created for interactive
+  installation. Choose the source with `--image` or use the selected
+  image-library entry. The source is not modified.
 
 Options for the image-based path:
 
 | Option | Meaning |
 | --- | --- |
 | `--windows-type {server,desktop}` | Select a library entry; default `server`. |
-| `--image PATH` | Use an existing installed disk instead of the library entry. |
-| `--image-format {vhd,vhdx,qcow2,raw,iso}` | Source format, normally inferred from its extension. ISO installation is not implemented. |
+| `--image PATH` | Use an installed disk or installation ISO instead of the library entry. |
+| `--image-format {vhd,vhdx,qcow2,raw,iso}` | Source format, normally inferred from its extension. |
+| `--disk-size-gib N` | Positive virtual disk size for ISO installation, default 64 GiB; not valid for installed disks. |
 | `--cpus N` | Positive virtual CPU count; default `2`. |
 | `--memory-mib N` | Positive memory in MiB; default `4096`. |
 | `--network {none,nat}` | Networking; default `none`. `nat` uses QEMU user-mode networking. |
@@ -73,8 +75,16 @@ Examples:
 
 ```powershell
 custos create web --image C:\VMs\server.vhd --cpus 2 --memory-mib 4096 --network nat
+custos create server-install --image "$env:LOCALAPPDATA\Custos\images\windows-server.iso"
+custos start server-install
 custos create web-from-config .\vm.json
 ```
+
+For ISO installation, use the displayed QEMU window to complete Windows Setup.
+Press a key when prompted to boot from CD. The private disk is booted first on
+subsequent starts; retain the ISO while it is attached. Setup is not automated
+and has not been verified end to end. The ISO must contain an El Torito boot
+record; this check does not guarantee successful boot or installation.
 
 ### JSON configuration
 
@@ -109,6 +119,7 @@ and `disk_format`:
 | `use_case` | `general` (default), `ci_cd`, `sandbox`, or `ai_agent`; descriptive only, not an isolation guarantee. |
 | `firmware_code`, `firmware_vars` | Optional paths or `null`; supply both for Windows UEFI, using distinct files and a separate writable variables file per VM. Legacy BIOS is the default. |
 | `cpu_model` | Optional nonempty QEMU CPU model string or `null`. |
+| `cdrom_path` | Optional path to Windows installation media, attached read-only, or `null`. Must differ from the disk and firmware files. |
 
 The JSON defaults differ from image-based `create`: in particular,
 `guest_surface` defaults to `headless`.
@@ -116,8 +127,8 @@ The JSON defaults differ from image-based `create`: in particular,
 ## VM lifecycle
 
 * `custos start VM_ID` launches a stopped VM. A running QEMU process does
-  **not** prove the guest has booted. There is no guest installation or
-  initialization/provisioning command yet.
+  **not** prove the guest has booted. ISO installation is interactive; there
+  is no automated installation or initialization/provisioning command yet.
 * `custos inspect VM_ID` prints its identifier and observed state, separated
   by a tab. It does not currently print the full configuration.
 * `custos list` prints one tab-separated line per VM: identifier, observed
@@ -144,20 +155,39 @@ overwrite an existing library file.
 * `custos images import PATH [--windows-type {server,desktop}]` copies the
   local `PATH` into the library. The source extension must be `vhd`, `vhdx`,
   `qcow2`, `raw`, or `iso`; the default Windows type is `server`.
-* `custos images download --url URL --sha256 HASH [--windows-type {server,desktop}] [--format {vhd,vhdx,qcow2,raw,iso}]`
+* `custos images download --url URL [--sha256 HASH] [--windows-type {server,desktop}] [--format {vhd,vhdx,qcow2,raw,iso}]`
   downloads explicitly authorized media via HTTPS using Hestia. `URL` must
-  be a direct HTTPS image URL; `HASH` must be its 64-character hexadecimal
-  SHA-256 from an independently trusted source. The default Windows type is
+  be a direct HTTPS image URL. If supplied, `HASH` must be its 64-character
+  hexadecimal SHA-256 from an independently trusted source. Without it, the
+  download is not verified against a checksum. The default Windows type is
   `server`; the default format is `vhd` for Server and `iso` for Desktop.
 * `custos images list` prints the paths of visible files in the shared image
   library, one per line. It does not create the library; a missing or empty
   library is reported on stderr and returns success. To inspect another
   root, use `custos --state-dir C:\VMs\custos images list`. Hidden files and
   subdirectories are not listed.
+* `custos images rename NAME NEW_NAME` renames an image within the library
+  without overwriting an existing file. Both arguments are filenames, not
+  paths; the new name must keep the original extension.
+* `custos images delete NAME` permanently deletes an ISO from the library.
+  `NAME` is its filename, including `.iso`, not a path. Missing or misspelled
+  names fail with an error; use `images list` to check the available names.
 
-The library may store ISO files, but Custos cannot install Windows from them.
-If several installed disks match an edition, choose one explicitly with
-`create --image`. TPM, Secure Boot, and guest readiness checks are not yet
+For example, preserve a Features on Demand ISO before importing installation
+media:
+
+```powershell
+custos images rename windows-server.iso windows-server-features.iso
+custos images import C:\Downloads\server-install.iso
+```
+
+Alternatively, `custos images delete windows-server.iso` permanently removes
+the library copy. Renaming or deleting an ISO does not update VM configurations
+that reference it; those VMs will not start until their media path is restored.
+
+If installed disks and an ISO match an edition, the installed disk takes
+precedence; select the ISO explicitly with `create --image`. If several
+installed disks match an edition, choose one explicitly. TPM, Secure Boot, and guest readiness checks are not yet
 implemented. Windows boot has not been verified by the project's lifecycle
 tests. This backend is not a verified security sandbox; its QEMU monitor is
 accessible to other local processes.
@@ -174,10 +204,8 @@ py examples\python\arguments.py
 py examples\python\config_file.py
 ```
 
-Both print each step and its equivalent CLI command, use TCG and a headless
-display, and check the default shared image library without modifying it.
-Each creates a blank disk and an isolated temporary state directory: QEMU
-starts, but no guest OS is installed or booted. They stop and delete the VM
-and its disposable disks on success, but leave the state directory and any
-config file for inspection. On failure, they retain the state and disk so a
-running VM can be inspected and stopped safely.
+Both use the Server ISO in the default shared image library, TCG, and a QEMU
+display. Each creates a private disk and an isolated temporary state directory,
+then leaves the VM running for interactive setup. The printed state directory
+is needed for subsequent `custos --state-dir PATH` commands. Guest readiness
+is not checked. On failure, state and disk are retained for inspection.

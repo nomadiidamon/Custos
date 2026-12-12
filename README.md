@@ -22,7 +22,8 @@ for the detailed scope and milestones.
 
 The Python package provides host readiness checks, VM configuration, and a
 Windows-host QEMU lifecycle backend. It can copy or convert existing Windows
-disk images, but does not install a guest OS or provision guest tools. macOS guests are refused, and
+disk images and boot installation ISOs for interactive setup, but does not automate
+installation or provision guest tools. macOS guests are refused, and
 the planned shared Apple-hardware check is not yet implemented. See
 [VM semantics](docs/Semantics.md) for the supported configuration subset and
 its limitations. This is not yet a verified security sandbox.
@@ -88,6 +89,7 @@ custos delete my-vm
 
 For every command and option, see the [CLI reference](docs/CLI.md). Runnable
 argument- and config-based examples are in [examples/python](examples/python).
+They display stages in cyan and notes in yellow without styling command output.
 
 The default Custos root is `%LOCALAPPDATA%\Custos` (or `--state-dir`).
 Its `images` directory is the shared image library, and `vms` holds persistent
@@ -103,19 +105,19 @@ custos images import C:\Downloads\win11.iso --windows-type desktop
 custos images list
 ```
 
-Alternatively, after obtaining a direct HTTPS download URL and an independently
-trusted SHA-256 for the exact media, explicitly authorize Hestia's installer
-to download it into the library:
+Alternatively, after obtaining a direct HTTPS download URL, explicitly
+authorize Hestia's installer to download it into the library:
 
 ```powershell
-custos images download --windows-type server --url <direct-https-url> --sha256 <sha256>
+custos images download --windows-type server --url <direct-https-url>
 ```
 
 For Desktop use `--windows-type desktop`; `--format` selects `vhd`, `vhdx`,
 `qcow2`, `raw`, or `iso` if the default (`vhd` for Server, `iso` for Desktop)
-does not match the download. The checksum only establishes authenticity if it
-comes from a trusted source. Imports and downloads never overwrite existing
-library images.
+does not match the download. Optionally add `--sha256 <sha256>` to verify the
+download against a 64-digit SHA-256 for the exact media from an independently
+trusted source. Without a checksum, the image is not verified against one.
+Imports and downloads never overwrite existing library images.
 
 Create a VM from an **already installed** image in the library, or from an
 explicit path. Custos converts it with `qemu-img` into a separate per-VM QCOW2
@@ -129,9 +131,26 @@ custos stop server-vm
 custos delete server-vm --delete-disk
 ```
 
-`--image-format` can identify a disk whose file extension is ambiguous. A
-Windows 11 ISO is installation media, **not an installed disk**: it can be
-stored in the library, but Custos cannot install it yet. The default Windows
+To install Windows Server interactively from the imported Server ISO:
+
+```powershell
+custos create server-install --image "$env:LOCALAPPDATA\Custos\images\windows-server.iso"
+custos start server-install
+```
+
+In the QEMU window, press a key if prompted to boot from CD, and complete
+Windows Setup on the new 64 GiB private disk. `--disk-size-gib` changes its
+virtual capacity; the disk grows as needed and requires sufficient host space.
+Keep the ISO available for subsequent starts. The disk is tried before the ISO
+on later boots. Do not delete the VM or disk while installing. `custos stop`
+can forcibly terminate the VM; shut down from Windows when possible.
+Installation is manual and has not yet been verified end to end.
+The ISO must contain an El Torito boot record; Features on Demand and language
+pack ISOs are not Windows installation media. This check does not guarantee
+that a particular ISO will boot or install successfully.
+
+`--image-format` can identify media whose file extension is ambiguous. An
+ISO is installation media, **not an installed disk**. The default Windows
 disk interface is IDE to avoid requiring virtio storage drivers. Windows
 guests display a QEMU window by default; pass `--headless` to disable it.
 Legacy BIOS is the default. For an image installed with UEFI, provide both

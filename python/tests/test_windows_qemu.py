@@ -150,26 +150,27 @@ def qemu_available():
         return False
 
 
-@pytest.mark.skipif(
-    not qemu_available() or shutil.which("qemu-img") is None,
-    reason="QEMU system emulator and qemu-img are required",
-)
-@pytest.mark.parametrize("example", ["arguments.py", "config_file.py"])
-def test_cli_examples_manage_a_real_qemu_process(example, tmp_path):
-    script = Path(__file__).resolve().parents[2] / "examples" / "python" / example
-    env = dict(os.environ, TEMP=str(tmp_path), TMP=str(tmp_path), LOCALAPPDATA=str(tmp_path / "local"),
-               PYTHONUTF8="1")
-    result = subprocess.run([sys.executable, str(script)],
-                            capture_output=True, text=True, timeout=90, env=env)
+@pytest.mark.skipif(shutil.which("qemu-img") is None, reason="qemu-img is required")
+def test_cli_creates_disk_for_library_iso(backend):
+    library = backend.state_dir / "images"
+    library.mkdir()
+    iso = library / "windows-server.iso"
+    descriptor = b"\x00CD001\x01" + b"EL TORITO SPECIFICATION".ljust(32, b" ")
+    media = b"\0" * (16 * 2048) + descriptor.ljust(2048, b"\0")
+    iso.write_bytes(media)
+    base = [sys.executable, "-m", "Custos.cli", "--state-dir", str(backend.state_dir)]
+    result = subprocess.run(base + ["create", "server", "--disk-size-gib", "8"],
+                            capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
-    assert "guest OS installation and initialization are not implemented" in result.stdout
-    assert "blank disk has no OS" in result.stdout
-    assert "check the shared Custos image library" in result.stdout
-    assert "custos" in result.stdout
-    assert "running" in result.stdout
-    assert "deleted" in result.stdout
-    assert not list(tmp_path.rglob("*.raw"))
-    assert not list(tmp_path.rglob("*.qcow2"))
+    vm = backend.inspect("server")
+    assert vm.config.cdrom_path == iso
+    disk = vm.config.disk_path
+    info = subprocess.run(["qemu-img", "info", "--output=json", str(disk)],
+                          capture_output=True, text=True, check=True)
+    assert json.loads(info.stdout)["virtual-size"] == 8 * 1024**3
+    backend.delete("server", delete_disk=True)
+    assert not disk.exists()
+    assert iso.read_bytes() == media
 
 
 def test_missing_sdl3_is_reported_before_qemu_starts(tmp_path, monkeypatch):

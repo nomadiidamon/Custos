@@ -55,13 +55,52 @@ def _publish(temporary: Path, destination: Path) -> None:
         raise FileExistsError(f"Image already exists: {destination}") from None
 
 
+def _library_image_path(directory: Path, name: str) -> Path:
+    if (not name or name.startswith(".") or name.endswith((" ", "."))
+            or any(character in name for character in '<>:"/\\|?*')
+            or any(ord(character) < 32 for character in name)):
+        raise ValueError("Image name must be a filename in the image library, not a path")
+    return directory / name
+
+
+def _existing_library_image(directory: Path, name: str) -> Path:
+    path = _library_image_path(directory, name)
+    if path.is_symlink() or not path.is_file():
+        raise FileNotFoundError(f"Image not found in library: {name}")
+    if path.suffix.lower().lstrip(".") not in IMAGE_FORMATS:
+        raise ValueError(f"Unsupported image format: {name}")
+    return path
+
+
+def delete_iso(directory: Path, name: str) -> None:
+    """Permanently remove a named ISO from the image library."""
+    path = _existing_library_image(directory, name)
+    if path.suffix.lower() != ".iso":
+        raise ValueError("Only ISO images can be deleted with this command")
+    path.unlink()
+
+
+def rename_image(directory: Path, name: str, new_name: str) -> Path:
+    """Rename a library image without replacing an existing file."""
+    source = _existing_library_image(directory, name)
+    destination = _library_image_path(directory, new_name)
+    if source.suffix.lower() != destination.suffix.lower():
+        raise ValueError("Renamed image must retain its original file extension")
+    _publish(source, destination)
+    try:
+        source.unlink()
+    except OSError as exc:
+        raise OSError(f"Image was linked as {destination}, but the original could not be removed: {exc}") from exc
+    return destination
+
+
 def download_image(directory: Path, windows_type: str, extension: str, url: str,
-                   sha256: str, progress: Progress, *, timeout_seconds: float = 7200) -> Path:
-    """Download a user-authorized image and verify its expected SHA-256."""
+                   sha256: str | None, progress: Progress, *, timeout_seconds: float = 7200) -> Path:
+    """Download a user-authorized image, verifying its SHA-256 if provided."""
     destination = _destination(directory, windows_type, extension)
     if destination.exists():
         raise FileExistsError(f"Image already exists: {destination}")
-    if not re.fullmatch(r"[a-fA-F0-9]{64}", sha256):
+    if sha256 is not None and not re.fullmatch(r"[a-fA-F0-9]{64}", sha256):
         raise ValueError("Expected SHA-256 must contain 64 hexadecimal characters")
     if urlsplit(url).scheme.lower() != "https":
         raise ValueError("Image download URL must use HTTPS")
@@ -81,7 +120,7 @@ def download_image(directory: Path, windows_type: str, extension: str, url: str,
             total = int(length) if length is not None else None
             if total is not None and total <= 0:
                 raise ValueError("Image download is empty")
-            digest = hashlib.sha256()
+            digest = hashlib.sha256() if sha256 is not None else None
             count = 0
             with tempfile.NamedTemporaryFile(dir=directory, prefix=".download-", delete=False) as output:
                 temporary = Path(output.name)
@@ -94,12 +133,13 @@ def download_image(directory: Path, windows_type: str, extension: str, url: str,
                     if not chunk:
                         break
                     output.write(chunk)
-                    digest.update(chunk)
+                    if digest is not None:
+                        digest.update(chunk)
                     count += len(chunk)
                     progress("Downloading", min(count / total, 1.0) if total else None)
             if not count or (total is not None and count != total):
                 raise ValueError("Image download was empty or incomplete")
-            if digest.hexdigest() != sha256.lower():
+            if digest is not None and sha256 is not None and digest.hexdigest() != sha256.lower():
                 raise ValueError("Image SHA-256 does not match the expected value")
         _publish(temporary, destination)
         return destination
@@ -112,7 +152,7 @@ class ImageDownloadBackend:
     """Hestia installation backend for a single approved image download."""
 
     def __init__(self, directory: Path, windows_type: str, extension: str,
-                 url: str, sha256: str) -> None:
+                 url: str, sha256: str | None) -> None:
         self.directory = directory
         self.windows_type = windows_type
         self.extension = extension
@@ -126,7 +166,7 @@ class ImageDownloadBackend:
         return InstallOutcome(True, f"Image saved: {path}")
 
 
-def install_image(directory: Path, windows_type: str, extension: str, url: str, sha256: str,
+def install_image(directory: Path, windows_type: str, extension: str, url: str, sha256: str | None,
                   progress: Callable[[InstallProgress], None]) -> Path:
     """Execute an explicitly authorized Hestia image-install plan."""
     destination = _destination(directory, windows_type, extension)
@@ -207,19 +247,36 @@ def default_image(directory: Path, windows_type: str) -> Path:
     return matches[0]
 
 
-def prepare_disk(source: Path, directory: Path, name: str, image_format: str | None = None) -> Path:
-    """Convert an installed image to a private per-VM qcow2 disk."""
+def validate_bootable_iso(path: Path) -> None:
+    """Require an ISO 9660 El Torito boot record for CD boot."""
+    with path.open("rb") as media:
+        media.seek(16 * 2048)
+        for _ in range(256):
+            descriptor = media.read(2048)
+            if len(descriptor) != 2048 or descriptor[1:6] != b"CD001" or descriptor[6] != 1:
+                break
+            if descriptor[0] == 0 and descriptor[7:39].rstrip(b" \0") == b"EL TORITO SPECIFICATION":
+                return
+            if descriptor[0] == 255:
+                break
+    raise ValueError(f"Installation ISO has no El Torito boot record: {path}. "
+                     "Use bootable Windows Server installation media, not a features or language pack ISO.")
+
+
+def prepare_disk(source: Path, directory: Path, name: str, image_format: str | None = None,
+                 *, disk_size_gib: int = 64) -> Path:
+    """Create a private qcow2 disk for installation media or convert an installed image."""
     source = source.resolve()
     if not source.is_file():
         raise FileNotFoundError(f"Image does not exist: {source}")
     extension = image_format or source.suffix.lower().lstrip(".")
-    if extension == "iso":
-        raise ValueError("Windows installation ISO is not an installed disk; installer support is not implemented")
-    if extension not in IMAGE_FORMATS or IMAGE_FORMATS[extension] is None:
+    if extension not in IMAGE_FORMATS:
         raise ValueError("Unknown disk format; use --image-format")
     input_format = IMAGE_FORMATS[extension]
+    if type(disk_size_gib) is not int or disk_size_gib <= 0:
+        raise ValueError("disk_size_gib must be a positive integer")
     if input_format is None:
-        raise ValueError("An installation ISO cannot be converted to a VM disk")
+        validate_bootable_iso(source)
     if not shutil.which("qemu-img"):
         raise FileNotFoundError("qemu-img is required to prepare a VM disk")
     directory.mkdir(parents=True, exist_ok=True)
@@ -231,12 +288,14 @@ def prepare_disk(source: Path, directory: Path, name: str, image_format: str | N
         with tempfile.NamedTemporaryFile(dir=directory, prefix=".disk-", suffix=".qcow2",
                                          delete=False) as output:
             temporary = Path(output.name)
-        result = subprocess.run(
-            ["qemu-img", "convert", "-f", input_format, "-O", "qcow2",
-             str(source), str(temporary)], capture_output=True, text=True, check=False,
-        )
+        if input_format is None:
+            command = ["qemu-img", "create", "-f", "qcow2", str(temporary), f"{disk_size_gib}G"]
+        else:
+            command = ["qemu-img", "convert", "-f", input_format, "-O", "qcow2",
+                       str(source), str(temporary)]
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
         if result.returncode:
-            raise RuntimeError(f"qemu-img conversion failed: {result.stderr.strip()}")
+            raise RuntimeError(f"qemu-img disk preparation failed: {result.stderr.strip()}")
         _publish(temporary, destination)
         return destination
     finally:

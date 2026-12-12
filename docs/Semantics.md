@@ -29,11 +29,14 @@ probed; callers must verify its availability. Software emulation can be
 selected explicitly.
 
 The CLI can acquire or import user-provided Windows media into a local image
-library. An HTTPS download requires an expected SHA-256; Custos does not
-independently establish its authenticity. Creating a Windows VM from an
-installed disk converts it into an independent QCOW2 disk. An ISO is not an
-installed disk and Windows installation, TPM setup, and guest readiness checks
-are not implemented. Firmware variable files are caller-owned and must not be
+library. An HTTPS download can optionally be verified against an expected
+SHA-256; without one, no checksum verification is performed. Custos does not
+independently establish the checksum's authenticity. Creating a Windows VM
+from an installed disk converts it into an independent QCOW2 disk. For an ISO,
+Custos creates a blank private disk and attaches the ISO read-only for manual
+Windows installation. Installation has not been verified end to end. Automated
+installation, TPM setup, and guest readiness checks are not implemented.
+Firmware variable files are caller-owned and must not be
 shared between VMs.
 
 macOS guest launch preparation is refused on every host. Before create or

@@ -18,6 +18,7 @@ from typing import Iterator
 
 from ..base import Backend, VM
 from ...config import VMConfig
+from ...images import validate_bootable_iso
 from ...types import VMState
 from .accel import Accelerator
 from .backend import build_start_command
@@ -192,11 +193,26 @@ class WindowsQEMUBackend(Backend):
             disk = config.disk_path.resolve()
             if not disk.is_file():
                 raise FileNotFoundError(f"VM disk image does not exist: {disk}")
-            for firmware in (config.firmware_code, config.firmware_vars):
-                if firmware is not None and not firmware.is_file():
-                    raise FileNotFoundError(f"Firmware image does not exist: {firmware}")
+            for label, path in (("Firmware image", config.firmware_code), ("Firmware image", config.firmware_vars),
+                                ("Installation media", config.cdrom_path)):
+                if path is not None and not path.is_file():
+                    raise FileNotFoundError(f"{label} does not exist: {path}")
+            if config.cdrom_path is not None:
+                validate_bootable_iso(config.cdrom_path)
             for other in self._list():
+                if other.config.cdrom_path is not None and disk == other.config.cdrom_path.resolve():
+                    raise ValueError(f"VM disk is installation media used by VM: {other.id}")
+                if config.cdrom_path is not None and config.cdrom_path.resolve() == other.config.disk_path.resolve():
+                    raise ValueError(f"Installation media is a disk used by VM: {other.id}")
                 other_vars = other.config.firmware_vars
+                if other.config.cdrom_path is not None and config.firmware_vars is not None and (
+                    other.config.cdrom_path.resolve() == config.firmware_vars.resolve()
+                ):
+                    raise ValueError(f"Firmware variables are installation media used by VM: {other.id}")
+                if other_vars is not None and config.cdrom_path is not None and (
+                    config.cdrom_path.resolve() == other_vars.resolve()
+                ):
+                    raise ValueError(f"Installation media is firmware variables used by VM: {other.id}")
                 if other_vars is not None and (
                     disk == other_vars.resolve()
                     or (config.firmware_code is not None and config.firmware_code.resolve() == other_vars.resolve())
@@ -219,6 +235,7 @@ class WindowsQEMUBackend(Backend):
                 config, disk_path=disk,
                 firmware_code=config.firmware_code.resolve() if config.firmware_code else None,
                 firmware_vars=config.firmware_vars.resolve() if config.firmware_vars else None,
+                cdrom_path=config.cdrom_path.resolve() if config.cdrom_path else None,
             )
             try:
                 config.to_file(directory / "config.json")
@@ -237,6 +254,10 @@ class WindowsQEMUBackend(Backend):
                 raise ValueError(f"VM is already running: {vm_id}")
             if not config.disk_path.is_file():
                 raise FileNotFoundError(f"VM disk image does not exist: {config.disk_path}")
+            if config.cdrom_path is not None and not config.cdrom_path.is_file():
+                raise FileNotFoundError(f"Installation media does not exist: {config.cdrom_path}")
+            if config.cdrom_path is not None:
+                validate_bootable_iso(config.cdrom_path)
             command = build_start_command(config, accelerator=self.accelerator)
             _check_qemu_sdl(command[0])
             with socket.socket() as reservation:
@@ -305,7 +326,8 @@ class WindowsQEMUBackend(Backend):
                 raise ValueError(f"Cannot delete a running VM: {vm_id}")
             if delete_disk:
                 for other in self._list():
-                    if other.id != vm_id and other.config.disk_path == config.disk_path:
+                    if other.id != vm_id and (other.config.disk_path == config.disk_path
+                                              or other.config.cdrom_path == config.disk_path):
                         raise ValueError("Cannot delete a disk used by another VM")
                 config.disk_path.unlink()
             for name in ("runtime.json", "runtime.tmp", "qemu.log", "config.json", "id"):

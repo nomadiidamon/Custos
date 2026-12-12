@@ -13,7 +13,7 @@ def test_config_file_round_trip(tmp_path):
         shared_paths=(SharedPath(Path("source"), "/guest", False),),
         use_case=VMUseCase.AI_AGENT,
         firmware_code=Path("code.fd"), firmware_vars=Path("vars.fd"),
-        cpu_model="max",
+        cpu_model="max", cdrom_path=Path("server.iso"),
     )
     path = tmp_path / "vm.json"
     config.to_file(path)

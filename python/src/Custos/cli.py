@@ -16,7 +16,10 @@ from Mercurius import EventBus
 from .backends.qemu.accel import Accelerator
 from .config import VMConfig
 from .events import VM_STATE_CHANGED
-from .images import IMAGE_FORMATS, WINDOWS_SOURCES, default_image, image_dir, import_image, install_image, prepare_disk
+from .images import (
+    IMAGE_FORMATS, WINDOWS_SOURCES, default_image, delete_iso, image_dir, import_image, install_image, prepare_disk,
+    rename_image,
+)
 from .manager import VMManager
 from .types import DiskFormat, GuestOS, GuestSurface, NetworkMode
 
@@ -48,17 +51,18 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", title="commands", required=True)
     commands.add_parser("help", help="show this help")
     create = commands.add_parser(
-        "create", help="register a VM from a JSON config or an installed Windows image",
-        description="Register a VM using CONFIG directly, or convert an installed Windows image to a private disk. "
+        "create", help="register a VM from a JSON config or Windows image",
+        description="Register a VM using CONFIG, convert an installed Windows image, or prepare an ISO installation. "
                     "Image options cannot be combined with CONFIG.",
     )
     create.add_argument("vm_id", help="unique VM identifier")
     create.add_argument("config", type=Path, nargs="?", help="JSON configuration file; its disk is used directly")
     create.add_argument("--windows-type", choices=tuple(WINDOWS_SOURCES),
                         help="image-library selection (default: server)")
-    create.add_argument("--image", type=Path, help="installed disk image instead of the library default")
+    create.add_argument("--image", type=Path, help="disk image or installation ISO instead of the library default")
     create.add_argument("--image-format", choices=tuple(IMAGE_FORMATS),
-                        help="source image format (default: inferred from extension; ISO installation unsupported)")
+                        help="source image format (default: inferred from extension)")
+    create.add_argument("--disk-size-gib", type=int, help="new disk size for ISO installation (default: 64 GiB)")
     create.add_argument("--cpus", type=int, help="number of virtual CPUs (default: 2)")
     create.add_argument("--memory-mib", type=int, help="guest memory in MiB (default: 4096)")
     create.add_argument("--network", choices=("none", "nat"), help="network mode (default: none)")
@@ -67,17 +71,18 @@ def main(argv: list[str] | None = None) -> int:
     create.add_argument("--uefi-code", type=Path, help="read-only UEFI firmware image; requires --uefi-vars")
     create.add_argument("--uefi-vars", type=Path, help="writable, VM-specific UEFI variables; requires --uefi-code")
     images = commands.add_parser("images", help="manage Windows media; use 'custos images list' to check the library",
-                                 description="Find, import, download, or list Windows image library files.")
+                                 description="Find, import, download, list, rename, or delete image library files.")
     image_commands = images.add_subparsers(dest="image_command", title="image commands", required=True)
     source = image_commands.add_parser("source", help="show Microsoft's evaluation page",
                                        description="Show the Microsoft evaluation page for the selected Windows type.")
     imported = image_commands.add_parser("import", help="copy an image into the library",
                                          description="Copy a local media file into the library without overwriting.")
     imported.add_argument("path", type=Path, help="existing image file to copy")
-    download = image_commands.add_parser("download", help="download and verify an image",
-                                         description="Download explicitly authorized media over HTTPS and verify SHA-256.")
+    download = image_commands.add_parser("download", help="download an image",
+                                         description="Download explicitly authorized media over HTTPS; "
+                                                     "verify SHA-256 if provided.")
     download.add_argument("--url", required=True, help="direct HTTPS image URL obtained from Microsoft")
-    download.add_argument("--sha256", required=True, help="expected 64-digit SHA-256 from a trusted source")
+    download.add_argument("--sha256", help="optional expected 64-digit SHA-256 from a trusted source")
     download.add_argument("--format", choices=tuple(IMAGE_FORMATS),
                           help="downloaded format (default: vhd for server, iso for desktop)")
     for image_command in (source, imported, download):
@@ -88,6 +93,17 @@ def main(argv: list[str] | None = None) -> int:
         description="List visible image library files in <state-dir>/images without creating the directory. "
                     "Reports a missing or empty library on stderr.",
     )
+    delete_image = image_commands.add_parser(
+        "delete", help="permanently delete an ISO from the image library",
+        description="Permanently delete an ISO by its filename in the image library.",
+    )
+    delete_image.add_argument("name", help="ISO filename, including .iso (not a path)")
+    rename = image_commands.add_parser(
+        "rename", help="rename an image in the image library",
+        description="Rename a library image without overwriting; keep the original file extension.",
+    )
+    rename.add_argument("name", help="current image filename (not a path)")
+    rename.add_argument("new_name", help="new image filename with the same extension (not a path)")
     descriptions = {
         "start": "launch a stopped VM; running does not imply the guest has booted",
         "stop": "request ACPI shutdown, then forcibly terminate after a timeout",
@@ -128,6 +144,14 @@ def main(argv: list[str] | None = None) -> int:
             for path in files:
                 print(path)
             return 0
+        if args.command == "images" and args.image_command in ("delete", "rename"):
+            library = args.state_dir.resolve() / "images"
+            if args.image_command == "delete":
+                delete_iso(library, args.name)
+                print(f"{args.name}\tdeleted")
+            else:
+                print(rename_image(library, args.name, args.new_name))
+            return 0
         from .backends.qemu.windows import WindowsQEMUBackend
 
         backend = WindowsQEMUBackend(args.state_dir, accelerator=Accelerator(args.accelerator))
@@ -146,6 +170,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(path)
             else:
                 extension = args.format or ("vhd" if args.windows_type == "server" else "iso")
+                if args.sha256 is None:
+                    print("Warning: image download will not be verified against a SHA-256 checksum.", file=sys.stderr)
                 tracker = InstallProgressTracker(stream=sys.stderr)
                 path = install_image(library, args.windows_type, extension, args.url, args.sha256, tracker)
                 print(path)
@@ -164,7 +190,7 @@ def main(argv: list[str] | None = None) -> int:
                     if any((args.image is not None, args.image_format is not None, args.uefi_code is not None,
                             args.uefi_vars is not None, args.windows_type is not None, args.cpus is not None,
                             args.memory_mib is not None, args.network is not None,
-                            args.cpu_model is not None, args.headless)):
+                            args.cpu_model is not None, args.disk_size_gib is not None, args.headless)):
                         raise ValueError("Windows image flags cannot be combined with a configuration file")
                     vm = manager.create(args.vm_id, VMConfig.from_file(args.config))
                 else:
@@ -177,6 +203,9 @@ def main(argv: list[str] | None = None) -> int:
                     source = args.image if args.image is not None else default_image(
                         library, args.windows_type or "server"
                     )
+                    is_iso = (args.image_format or source.suffix.lower().lstrip(".")) == "iso"
+                    if args.disk_size_gib is not None and not is_iso:
+                        raise ValueError("--disk-size-gib requires an installation ISO")
                     config = VMConfig(
                         GuestOS.WINDOWS, args.cpus if args.cpus is not None else 2,
                         args.memory_mib if args.memory_mib is not None else 4096,
@@ -191,9 +220,12 @@ def main(argv: list[str] | None = None) -> int:
                             raise FileNotFoundError(f"Firmware image does not exist: {firmware}")
                     with _progress("prepare", "VM disk"):
                         disk = prepare_disk(source, backend.state_dir / "vms" / "disks",
-                                            args.vm_id, args.image_format)
+                                            args.vm_id, args.image_format,
+                                            disk_size_gib=args.disk_size_gib if args.disk_size_gib is not None else 64)
                     try:
-                        vm = manager.create(args.vm_id, replace(config, disk_path=disk))
+                        vm = manager.create(args.vm_id, replace(
+                            config, disk_path=disk, cdrom_path=source if is_iso else None,
+                        ))
                     except Exception:
                         try:
                             manager.inspect(args.vm_id)

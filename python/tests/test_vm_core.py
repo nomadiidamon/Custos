@@ -109,6 +109,18 @@ def test_windows_boot_uses_ide_display_and_explicit_firmware(config, tmp_path):
         build_start_command(windows, machine="arm64")
 
 
+def test_windows_installation_media_is_read_only_and_disk_boots_first(config, tmp_path):
+    iso = tmp_path / "server,installer.iso"
+    windows = replace(config, guest_os=GuestOS.WINDOWS, cdrom_path=iso)
+    command = build_start_command(windows, machine="x86_64", host_platform="win32")
+    assert f"file={str(iso.resolve()).replace(',', ',,')},media=cdrom,format=raw,if=ide,readonly=on" in command
+    assert command[command.index("-boot") + 1] == "order=cd,menu=on"
+    with pytest.raises(ValueError, match="separate"):
+        replace(windows, cdrom_path=windows.disk_path)
+    with pytest.raises(UnsupportedConfigurationError, match="installation media"):
+        build_start_command(replace(config, cdrom_path=iso), machine="x86_64")
+
+
 @pytest.mark.parametrize(
     ("field", "value", "message"),
     [

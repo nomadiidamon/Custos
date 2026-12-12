@@ -44,6 +44,7 @@ class VMConfig:
     firmware_code: Path | None = None
     firmware_vars: Path | None = None
     cpu_model: str | None = None
+    cdrom_path: Path | None = None
 
     def __post_init__(self) -> None:
         for name, enum_type in (
@@ -67,9 +68,14 @@ class VMConfig:
             raise ValueError("cpu_model must be a non-empty string")
         if not isinstance(self.disk_path, Path) or str(self.disk_path) == ".":
             raise ValueError("disk_path must be a non-empty Path")
+        if self.cdrom_path is not None:
+            if not isinstance(self.cdrom_path, Path) or str(self.cdrom_path) == ".":
+                raise ValueError("cdrom_path must be a non-empty Path")
+            if self.cdrom_path.resolve() == self.disk_path.resolve():
+                raise ValueError("cdrom_path must be separate from the VM disk")
         if (self.firmware_code is None) != (self.firmware_vars is None):
             raise ValueError("firmware_code and firmware_vars must be supplied together")
-        for name in ("firmware_code", "firmware_vars"):
+        for name in ("firmware_code", "firmware_vars", "cdrom_path"):
             value = getattr(self, name)
             if value is not None and (not isinstance(value, Path) or str(value) == "."):
                 raise ValueError(f"{name} must be a non-empty Path")
@@ -80,6 +86,10 @@ class VMConfig:
                 raise ValueError("firmware_vars must be separate from the VM disk")
             if self.disk_path.resolve() == self.firmware_code.resolve():
                 raise ValueError("firmware_code must be separate from the VM disk")
+            if self.cdrom_path is not None and self.cdrom_path.resolve() in (
+                self.firmware_code.resolve(), self.firmware_vars.resolve()
+            ):
+                raise ValueError("cdrom_path must be separate from firmware files")
         if not isinstance(self.shared_paths, tuple) or not all(
             isinstance(path, SharedPath) for path in self.shared_paths
         ):
@@ -109,7 +119,7 @@ class VMConfig:
                 data[name] = enum_type(data[name])
         if "disk_path" in data:
             data["disk_path"] = _file_path(data["disk_path"], "disk_path")
-        for name in ("firmware_code", "firmware_vars"):
+        for name in ("firmware_code", "firmware_vars", "cdrom_path"):
             if name in data and data[name] is not None:
                 data[name] = _file_path(data[name], name)
         if "shared_paths" in data:
@@ -147,6 +157,7 @@ class VMConfig:
             "firmware_code": str(self.firmware_code) if self.firmware_code is not None else None,
             "firmware_vars": str(self.firmware_vars) if self.firmware_vars is not None else None,
             "cpu_model": self.cpu_model,
+            "cdrom_path": str(self.cdrom_path) if self.cdrom_path is not None else None,
         }
         writer = Ovid(encoding="utf-8", atomic=True)
         if not writer.write_text(path, serialize_json(data, indent=2, strict=True) + "\n"):

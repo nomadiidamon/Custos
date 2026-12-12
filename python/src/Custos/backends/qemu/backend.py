@@ -32,6 +32,8 @@ def build_start_command(
         raise UnsupportedConfigurationError("guest displays are not supported")
     if config.firmware_code is not None and config.guest_os != GuestOS.WINDOWS:
         raise UnsupportedConfigurationError("custom firmware is only supported for Windows guests")
+    if config.cdrom_path is not None and config.guest_os != GuestOS.WINDOWS:
+        raise UnsupportedConfigurationError("installation media is only supported for Windows guests")
     if accelerator is not None and not isinstance(accelerator, Accelerator):
         raise ValueError("accelerator must be an Accelerator")
 
@@ -55,6 +57,10 @@ def build_start_command(
     ]
     if config.cpu_model is not None:
         command += ["-cpu", config.cpu_model]
+    if config.cdrom_path is not None:
+        cdrom = str(config.cdrom_path.resolve()).replace(",", ",,")
+        command += ["-drive", f"file={cdrom},media=cdrom,format=raw,if=ide,readonly=on",
+                    "-boot", "order=cd,menu=on"]
     if config.guest_surface == GuestSurface.HEADLESS:
         command += ["-display", "none"]
     if config.firmware_code is not None and config.firmware_vars is not None:
