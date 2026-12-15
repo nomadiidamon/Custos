@@ -1,22 +1,26 @@
 """Run: py examples\\python\\config_file.py"""
 
+import argparse
 import json
 import os
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 from Auctor.Stylus.Colors import Colors, Style
 from Custos.images import validate_bootable_iso
 
 
-def main() -> int:
-    state = Path(tempfile.mkdtemp(prefix="custos-config-"))
-    disk = state / "private.qcow2"
-    iso = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Custos" / "images" / "windows-server.iso"
-    config_path = state / "vm.json"
+def main(argv: list[str] | None = None) -> int:
+    default_state = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Custos"
+    parser = argparse.ArgumentParser(description="Create (if needed) and start a Windows Server VM from a config file.")
+    parser.add_argument("--state-dir", type=Path, default=default_state,
+                        help="Existing or new Custos root (default: LOCALAPPDATA/Custos or ~/Custos)")
+    state = parser.parse_args(argv).state_dir
     vm_id = "config-example"
+    disk = state / "vms" / "disks" / f"{vm_id}.qcow2"
+    iso = state / "images" / "windows-server.iso"
+    config_path = state / f"{vm_id}.json"
     options = ["--state-dir", str(state), "--accelerator", "tcg"]
     config = {
         "guest_os": "windows",
@@ -40,17 +44,21 @@ def main() -> int:
     print(Style("Note: Windows setup is interactive; QEMU running does not mean the guest is ready.",
                 Colors.OKYELLOW), flush=True)
     try:
-        if not iso.is_file():
-            raise FileNotFoundError(f"Import the Server ISO into the default library first: {iso}")
-        validate_bootable_iso(iso)
-        disk_command = ["qemu-img", "create", "-f", "qcow2", str(disk), "64G"]
-        print(f"\n{Style('Next: create a private installation disk', Colors.OKCYAN)}", flush=True)
-        print(f"> {subprocess.list2cmdline(disk_command)}", flush=True)
-        subprocess.run(disk_command, check=True)
-        print(f"\n{Style('Next: write a JSON configuration', Colors.OKCYAN)}", flush=True)
-        config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
-        print(json.dumps(config, indent=2), flush=True)
-        run("register the VM from the config file", "create", vm_id, str(config_path))
+        if (state / "vms" / vm_id / "config.json").is_file():
+            print(f"\nVM '{vm_id}' already exists; skipping creation.", flush=True)
+        else:
+            if not iso.is_file():
+                raise FileNotFoundError(f"Import the Server ISO into the image library first: {iso}")
+            validate_bootable_iso(iso)
+            disk.parent.mkdir(parents=True, exist_ok=True)
+            disk_command = ["qemu-img", "create", "-f", "qcow2", str(disk), "64G"]
+            print(f"\n{Style('Next: create a private installation disk', Colors.OKCYAN)}", flush=True)
+            print(f"> {subprocess.list2cmdline(disk_command)}", flush=True)
+            subprocess.run(disk_command, check=True)
+            print(f"\n{Style('Next: write a JSON configuration', Colors.OKCYAN)}", flush=True)
+            config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+            print(json.dumps(config, indent=2), flush=True)
+            run("register the VM from the config file", "create", vm_id, str(config_path))
         run("start the installer in a QEMU window", "start", vm_id)
         run("inspect the running process", "inspect", vm_id)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:

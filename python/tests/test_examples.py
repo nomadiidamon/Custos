@@ -8,9 +8,8 @@ from Auctor.Stylus.Colors import Colors
 @pytest.mark.parametrize("example", ["arguments.py", "config_file.py"])
 def test_example_output_colors(example, tmp_path, monkeypatch, capsys):
     script = Path(__file__).resolve().parents[2] / "examples" / "python" / example
-    namespace = runpy.run_path(str(script))
-    monkeypatch.setattr(namespace["tempfile"], "mkdtemp", lambda **kwargs: str(tmp_path))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    namespace = runpy.run_path(str(script))
     iso = tmp_path / "Custos" / "images" / "windows-server.iso"
     iso.parent.mkdir(parents=True)
     descriptor = b"\x00CD001\x01" + b"EL TORITO SPECIFICATION".ljust(32, b" ")
@@ -23,7 +22,7 @@ def test_example_output_colors(example, tmp_path, monkeypatch, capsys):
         print("operation output")
 
     monkeypatch.setattr(namespace["subprocess"], "run", run)
-    assert namespace["main"]() == 0
+    assert namespace["main"]([]) == 0
 
     output = capsys.readouterr().out
     lines = output.splitlines()
@@ -43,12 +42,26 @@ def test_example_output_colors(example, tmp_path, monkeypatch, capsys):
 @pytest.mark.parametrize("example", ["arguments.py", "config_file.py"])
 def test_examples_reject_non_bootable_iso_before_starting(example, tmp_path, monkeypatch, capsys):
     script = Path(__file__).resolve().parents[2] / "examples" / "python" / example
-    namespace = runpy.run_path(str(script))
-    monkeypatch.setattr(namespace["tempfile"], "mkdtemp", lambda **kwargs: str(tmp_path))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    namespace = runpy.run_path(str(script))
     iso = tmp_path / "Custos" / "images" / "windows-server.iso"
     iso.parent.mkdir(parents=True)
     iso.write_bytes(b"not bootable")
-    assert namespace["main"]() == 1
+    assert namespace["main"]([]) == 1
     assert "no El Torito boot record" in capsys.readouterr().err
-    assert not (tmp_path / "private.qcow2").exists()
+    assert not (tmp_path / "Custos" / "vms" / "disks").exists()
+
+
+@pytest.mark.parametrize("example", ["arguments.py", "config_file.py"])
+def test_examples_skip_creation_for_existing_vm(example, tmp_path, monkeypatch):
+    script = Path(__file__).resolve().parents[2] / "examples" / "python" / example
+    namespace = runpy.run_path(str(script))
+    vm_id = "arguments-example" if example == "arguments.py" else "config-example"
+    config = tmp_path / "vms" / vm_id / "config.json"
+    config.parent.mkdir(parents=True)
+    config.write_text("{}", encoding="utf-8")
+    commands = []
+    monkeypatch.setattr(namespace["subprocess"], "run", lambda command, *, check: commands.append(command))
+    assert namespace["main"](["--state-dir", str(tmp_path)]) == 0
+    assert any("start" in command for command in commands)
+    assert not any("create" in command for command in commands)

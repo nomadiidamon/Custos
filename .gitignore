@@ -16,8 +16,12 @@ venv/
 ## PyTest
 .pytest_cache/
 python/tests/test_output.txt
+
+
 ## VS Code settings
 .vscode/
+
+
 ## Build artifacts
 build/
 
@@ -49,4 +53,5 @@ Makefile
 .vs/
 
 
+# macOS artifacts
 .DS_Store
