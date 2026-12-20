@@ -689,11 +689,11 @@ li.unchecked::before, li.checked::before {
 }
 
 li.unchecked::before {
-	content: "☐";
+	content: "\2610";
 }
 
 li.checked::before {
-	content: "☑";
+	content: "\2611";
 }
 
 ul.check li > p {

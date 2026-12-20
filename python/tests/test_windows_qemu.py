@@ -1,15 +1,17 @@
 import os
 import json
 import shutil
+import socket
 import subprocess
 import sys
+import threading
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from Custos.config import VMConfig
-from Custos.types import DiskFormat, GuestOS, VMState, VMUseCase
+from Custos.types import DiskFormat, GuestOS, GuestReadinessState, VMState, VMUseCase
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows QEMU backend")
 
@@ -267,6 +269,91 @@ while True:
         if backend.inspect("test").state == VMState.RUNNING:
             runtime = json.loads(runtime_path.read_text(encoding="utf-8"))
             windows._process(runtime["pid"], runtime["created"], terminate=True)
+
+
+def test_guest_readiness_waits_for_explicit_tcp_signal(backend, config, tmp_path, monkeypatch):
+    from Custos.backends.base import VM
+
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+    port = server.getsockname()[1]
+    windows = replace(config, guest_os=GuestOS.WINDOWS,
+                      guest_ready_address=f"127.0.0.1:{port}")
+    backend.create("test", windows)
+
+    def accept_once():
+        connection, _ = server.accept()
+        connection.close()
+        server.close()
+
+    thread = threading.Thread(target=accept_once)
+    thread.start()
+    monkeypatch.setattr(backend, "_inspect",
+                        lambda vm_id: VM(vm_id, windows, VMState.RUNNING))
+    result = backend.wait_ready("test", timeout=1)
+    thread.join(timeout=1)
+
+    assert result.state is GuestReadinessState.READY
+    assert backend.guest_readiness("test").state is GuestReadinessState.READY
+
+
+def test_guest_readiness_timeout_is_persisted(backend, config, tmp_path, monkeypatch):
+    from Custos.backends.base import VM
+
+    reservation = socket.socket()
+    reservation.bind(("127.0.0.1", 0))
+    port = reservation.getsockname()[1]
+    reservation.close()
+    windows = replace(config, guest_os=GuestOS.WINDOWS,
+                      guest_ready_address=f"127.0.0.1:{port}")
+    backend.create("test", windows)
+    monkeypatch.setattr(backend, "_inspect",
+                        lambda vm_id: VM(vm_id, windows, VMState.RUNNING))
+
+    result = backend.wait_ready("test", timeout=0.05, poll_interval=0.01)
+
+    assert result.state is GuestReadinessState.TIMEOUT
+    assert "within" in result.detail
+    assert backend._readiness(backend._dir("test")).state is GuestReadinessState.TIMEOUT
+
+
+@pytest.mark.skipif(not os.environ.get("CUSTOS_TEST_WINDOWS_SERVER_DISK"),
+                    reason="requires CUSTOS_TEST_WINDOWS_SERVER_DISK")
+@pytest.mark.skipif(not os.environ.get("CUSTOS_TEST_WINDOWS_READY_ADDRESS"),
+                    reason="requires CUSTOS_TEST_WINDOWS_READY_ADDRESS")
+def test_real_windows_server_disk_boot_readiness_persistence_and_delete(backend, tmp_path):
+    disk = Path(os.environ["CUSTOS_TEST_WINDOWS_SERVER_DISK"]).resolve()
+    ready_address = os.environ["CUSTOS_TEST_WINDOWS_READY_ADDRESS"]
+    assert disk.is_file()
+    code = os.environ.get("CUSTOS_TEST_WINDOWS_FIRMWARE_CODE")
+    variables = os.environ.get("CUSTOS_TEST_WINDOWS_FIRMWARE_VARS")
+    if (code is None) != (variables is None):
+        pytest.fail("UEFI firmware code and variables must be supplied together")
+    firmware_code = Path(code).resolve() if code else None
+    firmware_vars = Path(variables).resolve() if variables else None
+    disk_format = DiskFormat(os.environ.get("CUSTOS_TEST_WINDOWS_DISK_FORMAT", "raw"))
+    windows = VMConfig(
+        GuestOS.WINDOWS, 2, 4096, disk, disk_format,
+        firmware_code=firmware_code, firmware_vars=firmware_vars,
+        guest_ready_address=ready_address,
+    )
+    backend.create("server-readiness", windows)
+    disk_before = disk.stat().st_mtime_ns
+    try:
+        assert backend.start("server-readiness").state is VMState.RUNNING
+        first = backend.wait_ready("server-readiness", timeout=300)
+        assert first.state is GuestReadinessState.READY, first.detail
+        assert backend.stop("server-readiness").state is VMState.STOPPED
+        assert disk.stat().st_mtime_ns >= disk_before
+        assert backend.start("server-readiness").state is VMState.RUNNING
+        second = backend.wait_ready("server-readiness", timeout=300)
+        assert second.state is GuestReadinessState.READY, second.detail
+    finally:
+        if backend.inspect("server-readiness").state is VMState.RUNNING:
+            backend.stop("server-readiness")
+    backend.delete("server-readiness")
+    assert disk.is_file()
 
 
 def test_pid_reuse_does_not_report_running(backend, config):

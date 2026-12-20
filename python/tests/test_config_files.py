@@ -14,6 +14,7 @@ def test_config_file_round_trip(tmp_path):
         use_case=VMUseCase.AI_AGENT,
         firmware_code=Path("code.fd"), firmware_vars=Path("vars.fd"),
         cpu_model="max", cdrom_path=Path("server.iso"),
+        guest_ready_address="127.0.0.1:5999",
     )
     path = tmp_path / "vm.json"
     config.to_file(path)
@@ -27,6 +28,15 @@ def test_existing_config_defaults_to_general_use_case(tmp_path):
         encoding="utf-8",
     )
     assert VMConfig.from_file(path).use_case is VMUseCase.GENERAL
+
+
+@pytest.mark.parametrize("address", ["localhost", "127.0.0.1:0", "127.0.0.1:not-a-port"])
+def test_guest_ready_address_must_be_host_port(tmp_path, address):
+    with pytest.raises(ValueError, match="host:port"):
+        VMConfig(
+            GuestOS.WINDOWS, 2, 1024, tmp_path / "disk.raw", DiskFormat.RAW,
+            guest_ready_address=address,
+        )
 
 
 @pytest.mark.parametrize("text", [

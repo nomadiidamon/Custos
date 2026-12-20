@@ -1,3 +1,5 @@
+@page semantics Custos Semantics
+
 # Shared VM semantics
 
 This is an initial contract; Python is the only implementation so far.
@@ -35,7 +37,9 @@ independently establish the checksum's authenticity. Creating a Windows VM
 from an installed disk converts it into an independent QCOW2 disk. For an ISO,
 Custos creates a blank private disk and attaches the ISO read-only for manual
 Windows installation. Installation has not been verified end to end. Automated
-installation, TPM setup, and guest readiness checks are not implemented.
+installation and TPM setup are not implemented. An optional TCP readiness probe
+reports endpoint reachability separately from QEMU state; it does not
+authenticate the endpoint or prove guest usability.
 Firmware variable files are caller-owned and must not be
 shared between VMs.
 

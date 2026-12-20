@@ -45,6 +45,7 @@ class VMConfig:
     firmware_vars: Path | None = None
     cpu_model: str | None = None
     cdrom_path: Path | None = None
+    guest_ready_address: str | None = None
 
     def __post_init__(self) -> None:
         for name, enum_type in (
@@ -94,6 +95,12 @@ class VMConfig:
             isinstance(path, SharedPath) for path in self.shared_paths
         ):
             raise ValueError("shared_paths must be a tuple of SharedPath entries")
+        if self.guest_ready_address is not None:
+            if not isinstance(self.guest_ready_address, str):
+                raise ValueError("guest_ready_address must be a host:port string")
+            host, separator, port = self.guest_ready_address.rpartition(":")
+            if not separator or not host or not port.isdigit() or not 1 <= int(port) <= 65535:
+                raise ValueError("guest_ready_address must be a host:port string")
 
     @classmethod
     def from_file(cls, path: str | Path) -> "VMConfig":
@@ -158,6 +165,7 @@ class VMConfig:
             "firmware_vars": str(self.firmware_vars) if self.firmware_vars is not None else None,
             "cpu_model": self.cpu_model,
             "cdrom_path": str(self.cdrom_path) if self.cdrom_path is not None else None,
+            "guest_ready_address": self.guest_ready_address,
         }
         writer = Ovid(encoding="utf-8", atomic=True)
         if not writer.write_text(path, serialize_json(data, indent=2, strict=True) + "\n"):

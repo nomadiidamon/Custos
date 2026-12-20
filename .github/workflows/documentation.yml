@@ -2,137 +2,226 @@ name: Build and Deploy Custos Documentation
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
     paths:
+      - 'README.md'
+      - 'CHANGELOG.md'
+      - 'CODE_OF_CONDUCT.md'
+      - 'CONTRIBUTING.md'
+      - 'python/README.md'
       - 'python/src/**'
-      - 'cpp/src/**'
+      - 'cpp/**'
       - 'docs/**'
+      - 'examples/**'
+      - 'Doxyfile'
+      - '.github/workflows/documentation.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'README.md'
+      - 'CHANGELOG.md'
+      - 'CODE_OF_CONDUCT.md'
+      - 'CONTRIBUTING.md'
+      - 'python/README.md'
+      - 'python/src/**'
+      - 'cpp/**'
+      - 'docs/**'
+      - 'examples/**'
       - 'Doxyfile'
       - '.github/workflows/documentation.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: pages
+  group: docs-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  deploy:
-    name: Build and deploy Custos docs
+  build:
+    name: Build and check documentation
     runs-on: ubuntu-latest
-    
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-      
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Validate source encoding
+      - name: Check documentation inputs
+        shell: bash
         run: |
-          BAD_FILES=$(find python/src cpp/src docs -type f \( -name "*.h" -o -name "*.cpp" -o -name "*.hpp" -o -name "*.md" \) -print0 | xargs -0 file -i | grep -v "charset=us-ascii\|charset=utf-8" || true)
-
-          if [ -n "$BAD_FILES" ]; then
-            echo "Files with non UTF-8 encoding detected:"
-            echo "$BAD_FILES"
+          set -euo pipefail
+          missing=0
+          for file in Doxyfile README.md CHANGELOG.md CODE_OF_CONDUCT.md CONTRIBUTING.md \
+            python/README.md \
+            docs/Semantics.md docs/Architecture.md docs/Concepts.md docs/CLI.md docs/QuickStart.md \
+            docs/Examples.md docs/html/header.html docs/html/footer.html \
+            python/src/Custos/manager.py python/src/Custos/backends/qemu/windows.py \
+            examples/python/arguments.py examples/python/config_file.py; do
+            if [[ -s "$file" ]]; then
+              echo "OK: $file"
+            else
+              echo "::error file=$file::Required documentation input is missing or empty."
+              missing=1
+            fi
+          done
+          if (( missing )); then
+            echo "::error::Documentation inputs are incomplete."
             exit 1
           fi
 
-      - name: Setup Pages
-        uses: actions/configure-pages@v5
+      - name: Check documentation inputs are ASCII
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import subprocess
+          import sys
+          from pathlib import Path
 
-      - name: Get project metadata
+          paths = subprocess.check_output([
+              "git", "ls-files", "-z", "--", "README.md", "CHANGELOG.md",
+              "CODE_OF_CONDUCT.md", "CONTRIBUTING.md", "python/README.md",
+              "Doxyfile", "docs", "examples", "python/src", "cpp/src"
+          ]).split(b"\0")
+          errors = []
+          for raw_path in paths:
+              if not raw_path:
+                  continue
+              path = Path(raw_path.decode("utf-8"))
+              if path.suffix not in {".md", ".py", ".h", ".hpp", ".c", ".cpp", ".html", ".css"} and path.name != "Doxyfile":
+                  continue
+              try:
+                  path.read_text(encoding="ascii")
+              except (OSError, UnicodeError) as exc:
+                  errors.append((path, exc))
+          for path, exc in errors:
+              print(f"::error file={path}::Cannot read as ASCII: {exc}")
+          if errors:
+              sys.exit(1)
+          print("OK: tracked documentation inputs and source files are ASCII.")
+          PY
+
+      - name: Read documentation version
         id: project
         shell: bash
         run: |
-          PROJECT_NAME=$(grep "^PROJECT_NAME" Doxyfile | cut -d= -f2- | xargs)
-          PROJECT_VERSION=$(grep "^PROJECT_NUMBER" Doxyfile | cut -d= -f2- | xargs)
-
-          if [ -z "$PROJECT_NAME" ]; then
-            PROJECT_NAME="${{ github.event.repository.name }}"
-            echo "PROJECT_NAME missing from Doxyfile. Using repository name: $PROJECT_NAME"
+          set -euo pipefail
+          version="$(sed -n 's/^PROJECT_NUMBER[[:space:]]*=[[:space:]]*//p' Doxyfile | tr -d '"[:space:]')"
+          if [[ -z "$version" || ! "$version" =~ ^[0-9A-Za-z._-]+$ ]]; then
+            echo "::error::Doxyfile PROJECT_NUMBER is missing or invalid: $version"
+            exit 1
           fi
+          echo "pdf_name=Custos-v${version}.pdf" >> "$GITHUB_OUTPUT"
+          echo "Documentation version: $version"
 
-          SAFE_PROJECT_NAME=$(echo "$PROJECT_NAME" | sed 's/[^a-zA-Z0-9._-]/_/g')
-
-          if [ -z "$PROJECT_VERSION" ]; then
-            PDF_NAME="${SAFE_PROJECT_NAME}.pdf"
-          else
-            PDF_NAME="${SAFE_PROJECT_NAME}-v${PROJECT_VERSION}.pdf"
-          fi
-
-          echo "name=$SAFE_PROJECT_NAME" >> "$GITHUB_OUTPUT"
-          echo "version=$PROJECT_VERSION" >> "$GITHUB_OUTPUT"
-          echo "pdf_name=$PDF_NAME" >> "$GITHUB_OUTPUT"
-
-          echo "Doxygen Project: $PROJECT_NAME"
-          echo "Filename Project: $SAFE_PROJECT_NAME"
-          echo "Version: $PROJECT_VERSION"
-          echo "PDF: $PDF_NAME"
-
-      - name: Install Doxygen
+      - name: Install documentation tools
         run: |
+          set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y doxygen
-
-      - name: Install TeX Live
-        run: |
-          sudo apt-get install -y \
-            texlive-latex-base \
-            texlive-latex-extra \
-            texlive-fonts-recommended \
-            texlive-fonts-extra \
-            texlive-font-utils \
-            texlive-extra-utils \
-            latexmk
-
-      - name: Verify LaTeX tools
-        run: |
+          sudo apt-get install -y doxygen texlive-latex-base texlive-latex-extra \
+            texlive-fonts-recommended texlive-fonts-extra texlive-font-utils \
+            texlive-extra-utils latexmk
+          doxygen --version
           pdflatex --version
-          repstopdf --version
 
-      - name: Generate Doxygen documentation
-        run: doxygen Doxyfile
-
-      - name: Check generated LaTeX encoding
+      - name: Generate documentation
+        shell: bash
         run: |
-          grep -rP -n --include="*.tex" "[^\x00-\x7F]" docs/latex || true
+          set -euo pipefail
+          echo "Generating HTML and LaTeX with Doxygen..."
+          doxygen Doxyfile 2>&1 | tee "$RUNNER_TEMP/doxygen.log"
+          if grep -E 'Parsing file .*examples/.*\.py' "$RUNNER_TEMP/doxygen.log"; then
+            echo "::error::Example source was parsed as implementation input."
+            exit 1
+          fi
 
-      - name: Build PDF documentation
+      - name: Check generated pages and example contents
+        shell: bash
         run: |
-          cd docs/latex
-          make -j$(nproc)
+          set -euo pipefail
+          missing=0
+          for page in index quickstart semantics architecture concepts cli changelog \
+            code_of_conduct contributing python_readme custos_examples; do
+            file="docs/html/${page}.html"
+            if [[ -s "$file" ]]; then
+              echo "OK: $file"
+            else
+              echo "::error file=$file::Required documentation page is missing or empty."
+              missing=1
+            fi
+          done
+          if (( missing )); then
+            echo "::error::Documentation pages are incomplete."
+            exit 1
+          fi
+          for readme in index python_readme; do
+            for page in quickstart semantics architecture concepts cli changelog code_of_conduct contributing; do
+              url="https://nomadiidamon.github.io/Custos/${page}.html"
+              if grep -Fq "$url" "docs/html/${readme}.html"; then
+                echo "OK: ${readme}.html links to ${page}.html"
+              else
+                echo "::error file=docs/html/${readme}.html::Missing documentation link: $url"
+                missing=1
+              fi
+            done
+          done
+          for text in 'arguments.py' 'config_file.py' 'validate_bootable_iso' 'disk_command'; do
+            if grep -Fq "$text" docs/html/custos_examples.html; then
+              echo "OK: examples page contains $text"
+            else
+              echo "::error file=docs/html/custos_examples.html::Examples page is missing $text."
+              missing=1
+            fi
+          done
+          if (( missing )); then
+            exit 1
+          fi
 
-      - name: Rename PDF
+      - name: Build and check PDF
+        shell: bash
+        env:
+          PDF_NAME: ${{ steps.project.outputs.pdf_name }}
         run: |
-          mv docs/latex/refman.pdf "docs/latex/${{ steps.project.outputs.pdf_name }}"
-    
-      - name: Copy PDF into documentation folders
-        run: |
-          cp "docs/latex/${{ steps.project.outputs.pdf_name }}" docs/
-          cp "docs/latex/${{ steps.project.outputs.pdf_name }}" docs/html/
+          set -euo pipefail
+          echo "Building PDF documentation..."
+          make -C docs/latex -j"$(nproc)"
+          if [[ ! -s docs/latex/refman.pdf ]]; then
+            echo "::error file=docs/latex/refman.pdf::PDF is missing or empty."
+            exit 1
+          fi
+          cp docs/latex/refman.pdf "docs/html/$PDF_NAME"
+          echo "OK: docs/html/$PDF_NAME"
 
-      - name: Verify documentation output
-        run: |
-          test -f docs/html/index.html
-          echo "Documentation generated successfully"
-
-      - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: docs/html
-
-      - name: Deploy GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
-      
       - name: Upload PDF artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.project.outputs.pdf_name }}
-          path: docs/latex/${{ steps.project.outputs.pdf_name }}
+          path: docs/html/${{ steps.project.outputs.pdf_name }}
+          if-no-files-found: error
+
+      - name: Upload Pages artifact
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs/html
+
+  deploy:
+    name: Deploy GitHub Pages
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Deploy GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

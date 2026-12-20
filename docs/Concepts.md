@@ -1,3 +1,5 @@
+@page concepts Custos Concepts
+
 # VM concepts
 
 - **VMConfig** describes a guest, its resources, disk and explicitly declared

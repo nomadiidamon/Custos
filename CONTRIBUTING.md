@@ -98,6 +98,21 @@ already invoking it.
 The `dev` extra installs pytest 8.4.2. These commands use the package's
 configured test discovery and do not install linters or formatters.
 
+### Documentation
+
+The documentation workflow builds HTML and a PDF with Doxygen on relevant pull
+requests and pushes to `main`; only pushes and manual runs deploy GitHub Pages.
+It checks required inputs, ASCII encoding, generated pages, documentation links,
+example contents and the PDF. Doxygen requires a LaTeX toolchain to build the
+PDF. From the repository root, run `doxygen Doxyfile`, then build the generated
+PDF with `make -C docs/latex`.
+
+Documented examples live under `examples/` and are included in
+[`docs/Examples.md`](https://nomadiidamon.github.io/Custos/custos_examples.html)
+through Doxygen's example path, rather than being parsed as implementation
+source. When adding a documentation page, include it in `Doxyfile` and the
+workflow's required-page checks as appropriate.
+
 ## Naming Conventions
 
 ### C++

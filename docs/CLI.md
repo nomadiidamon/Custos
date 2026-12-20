@@ -1,7 +1,7 @@
-# Custos command-line reference
+@page cli Custos command-line reference
 
 The CLI currently manages QEMU VMs on Windows hosts. Follow the
-[Windows installation instructions](../README.md) to create a virtual
+[Windows installation instructions](https://nomadiidamon.github.io/Custos/quickstart.html) to create a virtual
 environment, check pip, and install Custos. Install QEMU separately, including
 `qemu-img` on `PATH`. WHPX acceleration requires Windows Hypervisor Platform;
 use `--accelerator tcg` for software emulation.
@@ -13,6 +13,25 @@ options. Global options must appear **before** the command:
 ```powershell
 custos --state-dir C:\VMs\custos --accelerator tcg list
 ```
+
+## Platform support
+
+### Windows VM
+
+On Windows hosts the CLI provides the lifecycle commands below. Windows guest
+boot and readiness are not verified end to end. Linux and macOS hosts do not
+yet have lifecycle backends; Python can prepare a Windows QEMU command on
+supported x86-64 hosts without starting or managing it.
+
+### Linux VM
+
+End-to-end support is not implemented or verified. The Windows backend can
+prepare and start some headless Linux disk configurations; Linux and macOS
+host lifecycle backends are not implemented.
+
+### macOS VM
+
+macOS guests are disabled pending Apple-hardware verification on all hosts.
 
 ## Global options
 
@@ -70,6 +89,7 @@ Options for the image-based path:
 | `--headless` | Disable the guest display; otherwise Windows guests display a QEMU window. |
 | `--uefi-code PATH` | Read-only UEFI firmware image; must be supplied with `--uefi-vars`. |
 | `--uefi-vars PATH` | Writable UEFI variables image; must be supplied with `--uefi-code` and must be separate from other VMs' disks and variables. |
+| `--guest-ready-address HOST:PORT` | Optional explicit TCP readiness signal supplied by the guest or an operator-configured host-forwarded service. |
 
 Examples:
 
@@ -120,6 +140,7 @@ and `disk_format`:
 | `firmware_code`, `firmware_vars` | Optional paths or `null`; supply both for Windows UEFI, using distinct files and a separate writable variables file per VM. Legacy BIOS is the default. |
 | `cpu_model` | Optional nonempty QEMU CPU model string or `null`. |
 | `cdrom_path` | Optional path to Windows installation media, attached read-only, or `null`. Must differ from the disk and firmware files. |
+| `guest_ready_address` | Optional `HOST:PORT` TCP readiness endpoint. Its network routing must be explicitly configured; Custos does not create guest services or secrets. |
 
 The JSON defaults differ from image-based `create`: in particular,
 `guest_surface` defaults to `headless`.
@@ -130,7 +151,15 @@ The JSON defaults differ from image-based `create`: in particular,
   **not** prove the guest has booted. ISO installation is interactive; there
   is no automated installation or initialization/provisioning command yet.
 * `custos inspect VM_ID` prints its identifier and observed state, separated
-  by a tab. It does not currently print the full configuration.
+  by a tab, followed by the guest readiness state. Guest readiness is separate
+  from QEMU process state and is `unknown` while stopped or `error` when no
+  explicit readiness endpoint is configured.
+* `custos wait-ready VM_ID [--timeout SECONDS] [--poll-interval SECONDS]`
+  probes the configured `guest_ready_address`. It returns success only when a
+  TCP connection succeeds, and reports `timeout` or `error` when readiness
+  cannot be established. The probe does not authenticate the endpoint or prove
+  guest usability; configure the guest service and routing separately.
+  `running` from QEMU never implies guest readiness.
 * `custos list` prints one tab-separated line per VM: identifier, observed
   state, use case, and disk path.
 * `custos stop VM_ID` requests an ACPI shutdown, then forcibly terminates
@@ -187,15 +216,14 @@ that reference it; those VMs will not start until their media path is restored.
 
 If installed disks and an ISO match an edition, the installed disk takes
 precedence; select the ISO explicitly with `create --image`. If several
-installed disks match an edition, choose one explicitly. TPM, Secure Boot, and guest readiness checks are not yet
-implemented. Windows boot has not been verified by the project's lifecycle
+installed disks match an edition, choose one explicitly. TPM and Secure Boot
+setup are not implemented. Windows boot has not been verified by the project's lifecycle
 tests. This backend is not a verified security sandbox; its QEMU monitor is
 accessible to other local processes.
 
 ## Runnable examples
 
-See [arguments.py](../examples/python/arguments.py) and
-[config_file.py](../examples/python/config_file.py) for command-by-command
+See the [examples guide](https://nomadiidamon.github.io/Custos/custos_examples.html) for command-by-command
 examples. On a Windows host with Custos installed and QEMU and `qemu-img` on
 `PATH`, run them without arguments from the repository root:
 
@@ -205,7 +233,8 @@ py examples\python\config_file.py
 ```
 
 Both use the Server ISO in the default shared image library, TCG, and a QEMU
-display. Each creates a private disk and an isolated temporary state directory,
-then leaves the VM running for interactive setup. The printed state directory
-is needed for subsequent `custos --state-dir PATH` commands. Guest readiness
-is not checked. On failure, state and disk are retained for inspection.
+display. Each uses the default state directory unless `--state-dir` is supplied,
+creates a persistent disk, and leaves the VM running for interactive setup.
+Use the printed state directory with subsequent `custos --state-dir PATH`
+commands. Guest readiness is not checked. On failure, state and disk are
+retained for inspection.

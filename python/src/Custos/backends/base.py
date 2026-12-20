@@ -4,7 +4,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
 from ..config import VMConfig
-from ..types import VMState
+from ..types import GuestReadinessState, VMState
 
 
 @dataclass(frozen=True)
@@ -14,6 +14,14 @@ class VM:
     id: str
     config: VMConfig
     state: VMState
+
+
+@dataclass(frozen=True)
+class GuestReadiness:
+    """Observable guest readiness result."""
+
+    state: GuestReadinessState
+    detail: str | None = None
 
 
 class Backend(ABC):
@@ -42,3 +50,13 @@ class Backend(ABC):
     @abstractmethod
     def list(self) -> list[VM]:
         """List known VMs."""
+
+    def guest_readiness(self, vm_id: str) -> GuestReadiness:
+        """Report the last known guest readiness, or UNKNOWN if it is not supported."""
+        return GuestReadiness(GuestReadinessState.UNKNOWN,
+                             "guest readiness probing is not implemented by this backend")
+
+    def wait_ready(self, vm_id: str, timeout: float = 300.0,
+                   poll_interval: float = 0.2) -> GuestReadiness:
+        """Wait for an explicit guest readiness signal."""
+        raise NotImplementedError("guest readiness probing is not implemented by this backend")

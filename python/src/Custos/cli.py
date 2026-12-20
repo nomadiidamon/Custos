@@ -70,6 +70,7 @@ def main(argv: list[str] | None = None) -> int:
     create.add_argument("--headless", action="store_true", help="disable the QEMU display (default: display)")
     create.add_argument("--uefi-code", type=Path, help="read-only UEFI firmware image; requires --uefi-vars")
     create.add_argument("--uefi-vars", type=Path, help="writable, VM-specific UEFI variables; requires --uefi-code")
+    create.add_argument("--guest-ready-address", help="explicit host guest-ready TCP signal in host:port form")
     images = commands.add_parser("images", help="manage Windows media; use 'custos images list' to check the library",
                                  description="Find, import, download, list, rename, or delete image library files.")
     image_commands = images.add_subparsers(dest="image_command", title="image commands", required=True)
@@ -116,6 +117,13 @@ def main(argv: list[str] | None = None) -> int:
         if name == "delete":
             command.add_argument("--delete-disk", action="store_true",
                                  help="also permanently delete the VM's disk, including a config-supplied disk")
+    wait_ready = commands.add_parser(
+        "wait-ready", help="wait for an explicit guest readiness TCP signal",
+        description="Wait for the configured guest TCP readiness signal without changing process lifecycle.",
+    )
+    wait_ready.add_argument("vm_id", help="identifier of the VM")
+    wait_ready.add_argument("--timeout", type=float, default=300.0, help="timeout in seconds (default: 300)")
+    wait_ready.add_argument("--poll-interval", type=float, default=0.2, help="poll interval in seconds")
     commands.add_parser("list", help="list VM identifiers, states, use cases, and disk paths",
                         description="List registered VMs and their observed states, use cases, and disk paths.")
     if argv is None:
@@ -214,6 +222,7 @@ def main(argv: list[str] | None = None) -> int:
                         guest_surface=GuestSurface.HEADLESS if args.headless else GuestSurface.DISPLAY,
                         firmware_code=args.uefi_code, firmware_vars=args.uefi_vars,
                         cpu_model=args.cpu_model,
+                        guest_ready_address=args.guest_ready_address,
                     )
                     for firmware in (config.firmware_code, config.firmware_vars):
                         if firmware is not None and not firmware.is_file():
@@ -238,12 +247,28 @@ def main(argv: list[str] | None = None) -> int:
             elif args.command == "stop":
                 with _progress("stop", args.vm_id):
                     vm = manager.stop(args.vm_id)
+            elif args.command == "wait-ready":
+                vm = manager.inspect(args.vm_id)
+                result = manager.backend.wait_ready(
+                    args.vm_id, timeout=args.timeout, poll_interval=args.poll_interval
+                )
+                print(f"{vm.id}\t{vm.state.value}\tguest\t{result.state.value}")
+                if result.detail:
+                    print(result.detail, file=sys.stderr if result.state.value != "ready" else sys.stdout)
+                if result.state.value != "ready":
+                    return 1
+                return 0
             elif args.command == "delete":
                 manager.delete(args.vm_id, delete_disk=args.delete_disk)
                 print(f"{args.vm_id}\tdeleted")
                 return 0
             elif args.command == "inspect":
                 vm = manager.inspect(args.vm_id)
+                readiness = manager.backend.guest_readiness(args.vm_id)
+                print(f"{vm.id}\t{vm.state.value}\tguest\t{readiness.state.value}")
+                if readiness.detail:
+                    print(readiness.detail, file=sys.stderr)
+                return 0
             else:
                 for vm in manager.list():
                     print(f"{vm.id}\t{vm.state.value}\t{vm.config.use_case.value}\t{vm.config.disk_path}")

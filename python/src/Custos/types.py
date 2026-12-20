@@ -23,6 +23,15 @@ class GuestOS(str, Enum):
     MACOS = "macos"
 
 
+class GuestReadinessState(str, Enum):
+    """Observed guest usability independent of QEMU process state."""
+
+    UNKNOWN = "unknown"
+    READY = "ready"
+    TIMEOUT = "timeout"
+    ERROR = "error"
+
+
 class VMUseCase(str, Enum):
     """Caller intent; does not by itself provide isolation."""
 

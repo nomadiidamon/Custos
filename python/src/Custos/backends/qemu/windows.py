@@ -16,10 +16,10 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Iterator
 
-from ..base import Backend, VM
+from ..base import Backend, GuestReadiness, VM
 from ...config import VMConfig
 from ...images import validate_bootable_iso
-from ...types import VMState
+from ...types import GuestReadinessState, VMState
 from .accel import Accelerator
 from .backend import build_start_command
 
@@ -187,6 +187,84 @@ class WindowsQEMUBackend(Backend):
         running = runtime is not None and _process(runtime["pid"], runtime["created"]) is not None
         return VM(vm_id, config, VMState.RUNNING if running else VMState.STOPPED)
 
+    @staticmethod
+    def _readiness(directory: Path) -> GuestReadiness:
+        path = directory / "readiness.json"
+        if not path.exists():
+            return GuestReadiness(GuestReadinessState.UNKNOWN)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or not isinstance(data.get("state"), str):
+            raise ValueError(f"Invalid guest readiness metadata: {path}")
+        try:
+            state = GuestReadinessState(data["state"])
+        except ValueError:
+            raise ValueError(f"Invalid guest readiness metadata: {path}") from None
+        detail = data.get("detail")
+        if detail is not None and not isinstance(detail, str):
+            raise ValueError(f"Invalid guest readiness metadata: {path}")
+        return GuestReadiness(state, detail)
+
+    @staticmethod
+    def _write_readiness(directory: Path, result: GuestReadiness) -> None:
+        temporary = directory / "readiness.tmp"
+        temporary.write_text(json.dumps({
+            "state": result.state.value,
+            "detail": result.detail,
+        }, sort_keys=True), encoding="utf-8")
+        os.replace(temporary, directory / "readiness.json")
+
+    def guest_readiness(self, vm_id: str) -> GuestReadiness:
+        with self._lock():
+            directory, config = self._load(vm_id)
+            if self._inspect(vm_id).state != VMState.RUNNING:
+                return GuestReadiness(GuestReadinessState.UNKNOWN,
+                                      "guest is stopped; readiness is unknown")
+            if config.guest_ready_address is None:
+                return GuestReadiness(GuestReadinessState.ERROR,
+                                      "guest_ready_address is not configured")
+            return self._readiness(directory)
+
+    def wait_ready(self, vm_id: str, timeout: float = 300.0,
+                   poll_interval: float = 0.2) -> GuestReadiness:
+        if type(timeout) not in (int, float) or timeout < 0:
+            raise ValueError("timeout must be a non-negative number")
+        if type(poll_interval) not in (int, float) or poll_interval <= 0:
+            raise ValueError("poll_interval must be a positive number")
+        timeout = float(timeout)
+        poll_interval = float(poll_interval)
+        with self._lock():
+            directory, config = self._load(vm_id)
+            if self._inspect(vm_id).state != VMState.RUNNING:
+                result = GuestReadiness(GuestReadinessState.ERROR, "guest is not running")
+                self._write_readiness(directory, result)
+                return result
+            if config.guest_ready_address is None:
+                result = GuestReadiness(GuestReadinessState.ERROR,
+                                        "guest_ready_address is not configured")
+                self._write_readiness(directory, result)
+                return result
+            host, _, port_text = config.guest_ready_address.rpartition(":")
+            port = int(port_text)
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    with socket.create_connection((host, port), timeout=min(1.0, poll_interval)):
+                        pass
+                    result = GuestReadiness(GuestReadinessState.READY,
+                                            f"TCP readiness signal at {config.guest_ready_address}")
+                    self._write_readiness(directory, result)
+                    return result
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        result = GuestReadiness(
+                            GuestReadinessState.TIMEOUT,
+                            f"guest readiness signal not reachable within {timeout:g}s "
+                            f"at {config.guest_ready_address}",
+                        )
+                        self._write_readiness(directory, result)
+                        return result
+                    time.sleep(poll_interval)
+
     def create(self, vm_id: str, config: VMConfig) -> VM:
         with self._lock():
             build_start_command(config, accelerator=self.accelerator)
@@ -278,6 +356,8 @@ class WindowsQEMUBackend(Backend):
                 temporary = directory / "runtime.tmp"
                 temporary.write_text(json.dumps(runtime), encoding="utf-8")
                 os.replace(temporary, runtime_path)
+                (directory / "readiness.json").unlink(missing_ok=True)
+                (directory / "readiness.tmp").unlink(missing_ok=True)
                 deadline = time.monotonic() + 10
                 while True:
                     if process.poll() is not None:
@@ -317,6 +397,8 @@ class WindowsQEMUBackend(Backend):
                     break
                 time.sleep(0.1)
             (directory / "runtime.json").unlink(missing_ok=True)
+            (directory / "readiness.json").unlink(missing_ok=True)
+            (directory / "readiness.tmp").unlink(missing_ok=True)
             return VM(vm_id, config, VMState.STOPPED)
 
     def delete(self, vm_id: str, *, delete_disk: bool = False) -> None:
@@ -330,7 +412,8 @@ class WindowsQEMUBackend(Backend):
                                               or other.config.cdrom_path == config.disk_path):
                         raise ValueError("Cannot delete a disk used by another VM")
                 config.disk_path.unlink()
-            for name in ("runtime.json", "runtime.tmp", "qemu.log", "config.json", "id"):
+            for name in ("runtime.json", "runtime.tmp", "readiness.json", "readiness.tmp",
+                         "qemu.log", "config.json", "id"):
                 (directory / name).unlink(missing_ok=True)
             directory.rmdir()
 
